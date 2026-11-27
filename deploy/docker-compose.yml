@@ -1,0 +1,63 @@
+# Production stack for BT Panel server (no local build; pulls GHCR images).
+# Binds strictly to 127.0.0.1 so BT Panel Nginx handles 80/443 & SSL.
+# Memory limits protect co-located production services on 8GB hosts.
+
+services:
+  api:
+    container_name: banchat
+    image: ${BANCHAT_IMAGE:?set BANCHAT_IMAGE in .env}
+    restart: always
+    mem_limit: 600m
+    ports:
+      - "127.0.0.1:${BANCHAT_PORT:-13080}:3080"
+    depends_on:
+      - mongodb
+      - meilisearch
+    environment:
+      - HOST=0.0.0.0
+      - MONGO_URI=mongodb://mongodb:27017/LibreChat
+      - MEILI_HOST=http://meilisearch:7700
+    volumes:
+      - ./.env:/app/.env
+      - ./librechat.yaml:/app/librechat.yaml
+      - ./data/images:/app/client/public/images
+      - ./data/uploads:/app/uploads
+      - ./data/logs:/app/logs
+
+  billing:
+    container_name: banchat-billing
+    image: ${BANCHAT_BILLING_IMAGE:?set BANCHAT_BILLING_IMAGE in .env}
+    restart: always
+    mem_limit: 200m
+    ports:
+      - "127.0.0.1:${BILLING_PORT:-14000}:4000"
+    depends_on:
+      - mongodb
+    env_file:
+      - .env
+    environment:
+      - BILLING_PORT=4000
+      - MONGO_URI=mongodb://mongodb:27017/LibreChat
+      - GENERATED_IMAGES_DIR=/app/generated
+    volumes:
+      - ./data/generated:/app/generated
+
+  mongodb:
+    container_name: banchat-mongodb
+    image: docker.io/library/mongo:8.0.20
+    restart: always
+    mem_limit: 400m
+    volumes:
+      - ./data/mongo:/data/db
+    command: mongod --noauth --wiredTigerCacheSizeGB 0.25 --bind_ip 127.0.0.1,mongodb
+
+  meilisearch:
+    container_name: banchat-meilisearch
+    image: docker.io/getmeili/meilisearch:v1.35.1
+    restart: always
+    mem_limit: 256m
+    environment:
+      - MEILI_NO_ANALYTICS=true
+      - MEILI_MASTER_KEY=${MEILI_MASTER_KEY}
+    volumes:
+      - ./data/meili:/meili_data

@@ -1,0 +1,13 @@
+# Reverse proxy routing /billing/* to banchat-billing and everything else to LibreChat.
+# Replace `:80` with your domain (e.g. `chat.example.com`) for automatic HTTPS.
+:80 {
+	handle /billing/* {
+		reverse_proxy billing:4000
+	}
+
+	handle {
+		reverse_proxy api:3080 {
+			flush_interval -1
+		}
+	}
+}

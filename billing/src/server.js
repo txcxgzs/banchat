@@ -1,0 +1,396 @@
+const crypto = require('crypto');
+const express = require('express');
+const jwt = require('jsonwebtoken');
+const { MongoClient } = require('mongodb');
+const { MongoStore } = require('./mongoStore');
+const { IMAGE_MODELS } = require('./imageService');
+const { buildEpaySubmitUrl, verifyEpaySign } = require('./epay');
+const { registerImageRoutes } = require('./imageRoutes');
+const { registerAdminRoutes } = require('./adminRoutes');
+const {
+  BillingError,
+  holdCredits,
+  settleHold,
+  refundHold,
+  redeemCode,
+  fulfillOrder,
+  mergeUnifiedLedger,
+  computeUsageSummary,
+} = require('./ledger');
+
+const PORT = Number(process.env.BILLING_PORT || 4000);
+const MONGO_URI = process.env.MONGO_URI || 'mongodb://mongodb:27017/LibreChat';
+const JWT_SECRET = process.env.JWT_SECRET || '';
+const ADMIN_KEY = process.env.BILLING_ADMIN_KEY || '';
+const WEBHOOK_SECRET = process.env.BILLING_WEBHOOK_SECRET || '';
+
+const DEFAULT_PLANS = [
+  { id: 'pack_small', name: '体验包', priceCny: 9.9, credits: 10000, description: '约 100 次轻量对话或 20 张生图' },
+  { id: 'pack_pro', name: '进阶包', priceCny: 29.9, credits: 35000, description: '赠送 16% 积分，适合日常高频使用' },
+  { id: 'pack_max', name: '专业包', priceCny: 99, credits: 130000, description: '赠送 30% 积分，支持高清生图工作流' },
+];
+
+function requireUser(req, res, next) {
+  const header = req.headers.authorization || '';
+  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+  if (!token || !JWT_SECRET) {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: '请先登录' });
+  }
+  try {
+    const payload = jwt.verify(token, JWT_SECRET);
+    req.userId = String(payload.id || payload.userId || payload.sub || '');
+    if (!req.userId) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: '无效的用户凭证' });
+    }
+    return next();
+  } catch {
+    return res.status(401).json({ error: 'UNAUTHORIZED', message: '登录已过期，请重新登录' });
+  }
+}
+
+function createRequireAdmin(store) {
+  return async (req, res, next) => {
+    const key = req.headers['x-admin-key'] || '';
+    if (ADMIN_KEY && key === ADMIN_KEY) {
+      return next();
+    }
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (token && JWT_SECRET) {
+      try {
+        const payload = jwt.verify(token, JWT_SECRET);
+        const userId = String(payload.id || payload.userId || payload.sub || '');
+        if (userId && (await store.isAdminUser(userId))) {
+          req.userId = userId;
+          return next();
+        }
+      } catch {
+        /* fall through to 403 */
+      }
+    }
+    return res.status(403).json({ error: 'FORBIDDEN', message: '需要管理员权限' });
+  };
+}
+
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+function createRateLimiter(maxPerMin = 20) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const key = req.userId || req.ip || 'anon';
+    const now = Date.now();
+    const recent = (hits.get(key) || []).filter((ts) => now - ts < 60_000);
+    if (recent.length >= maxPerMin) {
+      return res.status(429).json({ error: 'RATE_LIMITED', message: '操作过于频繁，请稍后再试' });
+    }
+    recent.push(now);
+    hits.set(key, recent);
+    return next();
+  };
+}
+
+async function main() {
+  const client = new MongoClient(MONGO_URI);
+  await client.connect();
+  const db = client.db();
+  const DEFAULT_GROUPS = [
+    { id: 'default', name: '普通用户', discount: 1.0, dailyFreeCredits: 0, maxConcurrency: 3 },
+    { id: 'vip', name: 'VIP 会员', discount: 0.8, dailyFreeCredits: 500, maxConcurrency: 6 },
+    { id: 'svip', name: 'SVIP 尊享', discount: 0.6, dailyFreeCredits: 2000, maxConcurrency: 12 },
+  ];
+
+  const store = new MongoStore(db);
+  await store.ensureIndexes();
+  await Promise.all([
+    store.seedImageModels(IMAGE_MODELS),
+    store.seedPlans(DEFAULT_PLANS),
+    store.seedGroups(DEFAULT_GROUPS),
+  ]);
+  const requireAdmin = createRequireAdmin(store);
+
+  const app = express();
+  app.use(express.json());
+
+  const rateLimit = createRateLimiter(30);
+
+  app.get('/billing/health', (_req, res) => {
+    res.json({ ok: true, service: 'banchat-billing' });
+  });
+
+  app.get(
+    '/billing/public-config',
+    asyncHandler(async (_req, res) => {
+      const s = await store.getSettings();
+      res.json({
+        siteName: s.siteName || 'Banchat',
+        announcement: s.announcement || '',
+        allowRegistration: Boolean(s.allowRegistration),
+        requireInviteCode: s.requireInviteCode !== false,
+      });
+    }),
+  );
+
+  app.post(
+    '/billing/checkin',
+    requireUser,
+    rateLimit,
+    asyncHandler(async (req, res) => {
+      const now = new Date();
+      const dateKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const group = await store.getUserGroup(req.userId);
+      const credits = Math.max(200, Number(group?.dailyFreeCredits || 0));
+      const ok = await store.tryDailyCheckin(req.userId, dateKey, credits);
+      if (!ok) {
+        throw new BillingError('ALREADY_CHECKED_IN', '今天已经签到过了，明天再来吧', 409);
+      }
+      const balanceAfter = await store.credit(req.userId, credits);
+      await store.appendLedger({
+        userId: req.userId,
+        type: 'grant',
+        delta: credits,
+        balanceAfter,
+        refType: 'checkin',
+        refId: dateKey,
+        note: `每日签到奖励 (${dateKey})`,
+        createdAt: now,
+      });
+      res.json({ credits, balanceAfter, dateKey });
+    }),
+  );
+
+  app.get(
+    '/billing/referral',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const referral = await store.getOrCreateReferral(req.userId);
+      res.json({ referral });
+    }),
+  );
+
+  app.post(
+    '/billing/referral/claim',
+    requireUser,
+    rateLimit,
+    asyncHandler(async (req, res) => {
+      const code = String(req.body?.inviteCode || '').trim().toUpperCase();
+      if (!code) {
+        throw new BillingError('INVALID_CODE', '请输入有效的邀请码');
+      }
+      const claimed = await store.claimReferral(req.userId, code, 500);
+      if (!claimed) {
+        throw new BillingError('CLAIM_FAILED', '邀请码无效、不能邀请自己，或已绑定过邀请人', 400);
+      }
+      const [inviterBal, myBal] = await Promise.all([
+        store.credit(claimed.inviterId, claimed.bonusCredits),
+        store.credit(req.userId, claimed.bonusCredits),
+      ]);
+      const now = new Date();
+      await Promise.all([
+        store.appendLedger({
+          userId: claimed.inviterId,
+          type: 'grant',
+          delta: claimed.bonusCredits,
+          balanceAfter: inviterBal,
+          refType: 'referral',
+          refId: req.userId,
+          note: '好友注册邀请奖励',
+          createdAt: now,
+        }),
+        store.appendLedger({
+          userId: req.userId,
+          type: 'grant',
+          delta: claimed.bonusCredits,
+          balanceAfter: myBal,
+          refType: 'referral',
+          refId: code,
+          note: `绑定邀请码 ${code} 奖励`,
+          createdAt: now,
+        }),
+      ]);
+      res.json({ bonusCredits: claimed.bonusCredits, balanceAfter: myBal });
+    }),
+  );
+
+  registerImageRoutes(app, { store, requireUser, asyncHandler });
+  registerAdminRoutes(app, { store, requireAdmin, asyncHandler });
+
+  app.get(
+    '/billing/plans',
+    asyncHandler(async (_req, res) => {
+      const dbPlans = await store.listPlans({ activeOnly: true });
+      res.json({ plans: dbPlans.length ? dbPlans : DEFAULT_PLANS });
+    }),
+  );
+
+  app.get(
+    '/billing/balance',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const filter = ['all', 'chat', 'billing'].includes(req.query.filter) ? req.query.filter : 'all';
+      const limit = Math.min(Math.max(Number(req.query.limit || 40), 1), 100);
+      const now = new Date();
+      const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+      const [tokenCredits, billingLedger, chatTransactions] = await Promise.all([
+        store.getBalance(req.userId),
+        store.listLedger(req.userId, 100),
+        store.listChatTransactions(req.userId, 100, startOfMonth),
+      ]);
+      const summary = computeUsageSummary({ billingLedger, chatTransactions, now });
+      const ledger = mergeUnifiedLedger({ billingLedger, chatTransactions, filter, limit });
+      res.json({ tokenCredits, summary, ledger });
+    }),
+  );
+
+  app.post(
+    '/billing/redeem',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const result = await redeemCode(store, {
+        userId: req.userId,
+        code: req.body?.code,
+      });
+      res.json(result);
+    }),
+  );
+
+  app.post(
+    '/billing/orders',
+    requireUser,
+    rateLimit,
+    asyncHandler(async (req, res) => {
+      const dbPlans = await store.listPlans({ activeOnly: true });
+      const activePlans = dbPlans.length ? dbPlans : DEFAULT_PLANS;
+      const plan = activePlans.find((p) => p.id === req.body?.planId);
+      if (!plan) {
+        throw new BillingError('INVALID_PLAN', '套餐不存在');
+      }
+      const orderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const channel = req.body?.channel === 'wxpay' ? 'wxpay' : 'alipay';
+      const order = await store.createOrder({
+        orderId,
+        userId: req.userId,
+        planId: plan.id,
+        amountCny: plan.priceCny,
+        credits: plan.credits,
+        channel,
+        status: 'pending',
+        createdAt: new Date(),
+      });
+      const settings = await store.getSettings();
+      const baseOrigin = process.env.DOMAIN_SERVER || `${req.protocol}://${req.get('host')}`;
+      const payUrl = buildEpaySubmitUrl({
+        epayUrl: settings.epayUrl,
+        pid: settings.epayPid,
+        key: settings.epayKey,
+        orderId,
+        amountCny: plan.priceCny,
+        name: `Banchat-${plan.name}`,
+        type: channel,
+        notifyUrl: `${baseOrigin}/billing/epay/notify`,
+        returnUrl: `${baseOrigin}/c/new`,
+      });
+      res.status(201).json({ order, payUrl });
+    }),
+  );
+
+  app.all(
+    '/billing/epay/notify',
+    asyncHandler(async (req, res) => {
+      const params = Object.keys(req.query || {}).length ? req.query : req.body || {};
+      const settings = await store.getSettings();
+      if (!verifyEpaySign(params, settings.epayKey)) {
+        return res.status(403).send('fail');
+      }
+      if (params.trade_status !== 'TRADE_SUCCESS') {
+        return res.send('success');
+      }
+      await fulfillOrder(store, {
+        orderId: params.out_trade_no,
+        externalTxId: params.trade_no || '',
+      });
+      return res.send('success');
+    }),
+  );
+
+  app.post(
+    '/billing/webhook/payment',
+    asyncHandler(async (req, res) => {
+      const signature = req.headers['x-webhook-signature'] || '';
+      if (!WEBHOOK_SECRET || signature !== WEBHOOK_SECRET) {
+        return res.status(403).json({ error: 'FORBIDDEN', message: 'Invalid webhook signature' });
+      }
+      const result = await fulfillOrder(store, {
+        orderId: req.body?.orderId,
+        externalTxId: req.body?.externalTxId || '',
+      });
+      res.json(result);
+    }),
+  );
+
+  app.post(
+    '/billing/image/hold',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const hold = await holdCredits(store, req.body || {});
+      res.json(hold);
+    }),
+  );
+
+  app.post(
+    '/billing/image/settle',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const result = await settleHold(store, req.body || {});
+      res.json(result);
+    }),
+  );
+
+  app.post(
+    '/billing/image/refund',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const result = await refundHold(store, req.body || {});
+      res.json(result);
+    }),
+  );
+
+  app.post(
+    '/billing/admin/codes',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const count = Math.min(Math.max(Number(req.body?.count || 1), 1), 100);
+      const credits = Number(req.body?.credits || 10000);
+      if (!Number.isInteger(credits) || credits <= 0) {
+        throw new BillingError('INVALID_AMOUNT', 'credits must be a positive integer');
+      }
+      const prefix = String(req.body?.prefix || 'BC').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const docs = Array.from({ length: count }, () => ({
+        code: `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
+        credits,
+        status: 'unused',
+        createdAt: new Date(),
+      }));
+      await store.insertRedeemCodes(docs);
+      res.status(201).json({ codes: docs.map((d) => d.code), credits });
+    }),
+  );
+
+  app.use((err, _req, res, _next) => {
+    if (err instanceof BillingError) {
+      return res.status(err.status).json({ error: err.code, message: err.message });
+    }
+    console.error('[billing]', err);
+    return res.status(500).json({ error: 'INTERNAL_ERROR', message: '服务内部错误' });
+  });
+
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`banchat-billing listening on :${PORT}`);
+  });
+}
+
+main().catch((err) => {
+  console.error('Failed to start banchat-billing:', err);
+  process.exit(1);
+});

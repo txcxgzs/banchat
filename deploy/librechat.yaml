@@ -1,0 +1,37 @@
+# Server-side LibreChat config (mounted at /app/librechat.yaml).
+# Reference: https://www.librechat.ai/docs/configuration/librechat_yaml
+version: 1.3.19
+cache: true
+
+interface:
+  customWelcome: '你好，有什么可以帮你的？'
+  customFooter: 'Banchat AI'
+  endpointsMenu: true
+  modelSelect: true
+  parameters: true
+  sidePanel: true
+  presets: true
+  prompts: true
+  bookmarks: true
+  multiConvo: true
+  agents: true
+
+# Built-in token credit balance. Fixed-price actions (e.g. "image = 10 credits")
+# and payments are handled by the billing/ service.
+balance:
+  enabled: true
+  startBalance: 20000        # welcome credits for new users
+  autoRefillEnabled: false
+
+endpoints:
+  # Any OpenAI-compatible upstream (e.g. NewAPI, official API, or other relays).
+  custom:
+    - name: 'Upstream'
+      apiKey: '${UPSTREAM_API_KEY}'
+      baseURL: '${UPSTREAM_BASE_URL}'
+      models:
+        default: ['gpt-4o-mini']
+        fetch: true
+      titleConvo: true
+      titleModel: 'current_model'
+      modelDisplayLabel: 'Banchat'

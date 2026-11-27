@@ -1,0 +1,3 @@
+#!/bin/sh
+# Upstream pre-push diffs against origin/dev which doesn't exist in this fork.
+exit 0
