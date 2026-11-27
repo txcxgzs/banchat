@@ -94,6 +94,8 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
     newUserCredits: '20000',
     allowRegistration: false,
     requireInviteCode: true,
+    landingPrompts: '',
+    imageTemplatesText: '',
   });
 
   useEffect(() => {
@@ -112,6 +114,8 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
           newUserCredits: String(s.newUserCredits ?? 20000),
           allowRegistration: Boolean(s.allowRegistration),
           requireInviteCode: s.requireInviteCode !== false,
+          landingPrompts: (s.landingPrompts || []).join('\n'),
+          imageTemplatesText: (s.imageTemplates || []).map((t: any) => `${t.label} | ${t.prompt}`).join('\n'),
         });
       })
       .catch((e) => notify(e.message, true));
@@ -120,12 +124,24 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      const landingPrompts = form.landingPrompts.split('\n').map((s) => s.trim()).filter(Boolean);
+      const imageTemplates = form.imageTemplatesText
+        .split('\n')
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .map((line) => {
+          const [label, ...rest] = line.split('|');
+          return { label: (label || '').trim(), prompt: rest.join('|').trim() };
+        })
+        .filter((t) => t.label && t.prompt);
       await api('/billing/admin/settings', {
         method: 'PUT',
         body: JSON.stringify({
           ...form,
           newUserCredits: Number(form.newUserCredits),
           blockedTerms: form.blockedTerms.split(',').map((s) => s.trim()).filter(Boolean),
+          landingPrompts,
+          imageTemplates,
         }),
       });
       notify('系统设置已保存');
@@ -159,6 +175,14 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
           <div>
             <div className="text-text-secondary mb-1 text-xs">站点顶部公告</div>
             <textarea rows={2} value={form.announcement} onChange={(e) => setForm({ ...form, announcement: e.target.value })} className="bg-surface-primary border-border-light w-full rounded-xl border p-2.5 text-xs outline-none" />
+          </div>
+          <div>
+            <div className="text-text-secondary mb-1 text-xs">首页推荐提问词（每行一条，留空用默认）</div>
+            <textarea rows={3} value={form.landingPrompts} onChange={(e) => setForm({ ...form, landingPrompts: e.target.value })} placeholder="帮我写一篇小红书种草文案..." className="bg-surface-primary border-border-light w-full rounded-xl border p-2.5 text-xs outline-none" />
+          </div>
+          <div>
+            <div className="text-text-secondary mb-1 text-xs">生图模板广场（每行一条：标签 | Prompt）</div>
+            <textarea rows={3} value={form.imageTemplatesText} onChange={(e) => setForm({ ...form, imageTemplatesText: e.target.value })} placeholder="电商白底图 | 极简高端护肤品..." className="bg-surface-primary border-border-light w-full rounded-xl border p-2.5 text-xs outline-none" />
           </div>
         </div>
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
-import { useAtomValue } from 'jotai';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
+import { Coins, Sparkles } from 'lucide-react';
 import type { InfiniteQueryObserverResult } from '@tanstack/react-query';
 import type { ConversationListResponse } from 'librechat-data-provider';
 import type { List } from 'react-virtualized';
@@ -32,6 +33,7 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
 import { cn, collectPinnedConversations } from '~/utils';
+import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
 import SearchBar from '~/components/Nav/SearchBar';
 import store from '~/store';
 
@@ -41,6 +43,8 @@ const ConversationsSection = memo(() => {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
+  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
+  const setShowRedeem = useSetAtom(redeemModalOpenAtom);
   const { isAuthenticated } = useAuthContext();
   useTitleGeneration(isAuthenticated);
 
@@ -232,6 +236,24 @@ const ConversationsSection = memo(() => {
             <SearchBar isSmallScreen={isSmallScreen} />
           </div>
         )}
+        <div className="grid grid-cols-2 gap-1.5 px-3 pt-2 pb-1">
+          <button
+            type="button"
+            onClick={() => setShowImageStudio(true)}
+            className="border-border-light bg-surface-secondary/60 hover:bg-surface-hover text-text-primary flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-amber-500" />
+            <span>AI 生图</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRedeem(true)}
+            className="border-border-light bg-surface-secondary/60 hover:bg-surface-hover text-text-primary flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors"
+          >
+            <Coins className="h-3.5 w-3.5 text-blue-500" />
+            <span>积分中心</span>
+          </button>
+        </div>
         <div className="relative flex min-h-0 flex-1 flex-col">
           <div
             ref={setScrollViewportNode}

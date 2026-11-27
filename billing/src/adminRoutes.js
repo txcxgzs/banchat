@@ -509,6 +509,15 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       if (Array.isArray(req.body?.blockedTerms)) {
         patch.blockedTerms = req.body.blockedTerms.map((t) => String(t).trim()).filter(Boolean);
       }
+      if (Array.isArray(req.body?.landingPrompts)) {
+        patch.landingPrompts = req.body.landingPrompts.map((t) => String(t).trim()).filter(Boolean).slice(0, 8);
+      }
+      if (Array.isArray(req.body?.imageTemplates)) {
+        patch.imageTemplates = req.body.imageTemplates
+          .filter((t) => t && t.label && t.prompt)
+          .map((t) => ({ label: String(t.label).trim(), prompt: String(t.prompt).trim() }))
+          .slice(0, 12);
+      }
       const settings = await store.updateSettings(patch);
       res.json({ settings });
     }),

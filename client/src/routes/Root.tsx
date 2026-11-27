@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useCallback, startTransition } from 'react';
+import { useAtom } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { Outlet } from 'react-router-dom';
 import { useMediaQuery } from '@librechat/client';
@@ -53,6 +54,9 @@ import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
 import { Banner } from '~/components/Banners';
 import { AnnouncementBanner } from '~/components/Nav/AnnouncementBanner';
+import { ImageStudioModal } from '~/components/Nav/ImageStudioModal';
+import { RedeemModal } from '~/components/Nav/RedeemModal';
+import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
 import ChatRecord from './Record';
 import store from '~/store';
 
@@ -85,6 +89,8 @@ function KeyboardShortcutsProvider() {
 function RootLayout() {
   const [showTerms, setShowTerms] = useState(false);
   const [bannerHeight, setBannerHeight] = useState(0);
+  const [showImageStudio, setShowImageStudio] = useAtom(imageStudioOpenAtom);
+  const [showRedeem, setShowRedeem] = useAtom(redeemModalOpenAtom);
   /** Shared with the drawer so the two agree on the breakpoint-transition frame. */
   const {
     isSmallScreen,
@@ -249,6 +255,12 @@ function RootLayout() {
                 </div>
               </PromptGroupsProvider>
               <Settings />
+              {showImageStudio && (
+                <ImageStudioModal open={showImageStudio} onOpenChange={setShowImageStudio} />
+              )}
+              {showRedeem && (
+                <RedeemModal open={showRedeem} onOpenChange={setShowRedeem} />
+              )}
               <KeyboardShortcutsProvider />
               <ReplyNotifications />
               <MessagesRetention />

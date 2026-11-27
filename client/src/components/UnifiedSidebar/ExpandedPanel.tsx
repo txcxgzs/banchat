@@ -1,5 +1,6 @@
 import { memo, useCallback, Suspense } from 'react';
-import { SquarePen } from 'lucide-react';
+import { Coins, Sparkles, SquarePen } from 'lucide-react';
+import { useSetAtom } from 'jotai';
 import { useLocation } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
 import type { NavLink } from '~/common';
@@ -10,6 +11,7 @@ import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
+import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
 import { useLocalize } from '~/hooks';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -144,6 +146,8 @@ function ExpandedPanel({
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
+  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
+  const setShowRedeem = useSetAtom(redeemModalOpenAtom);
 
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
   const toggleClick = expanded ? onCollapse : onExpand;
@@ -172,6 +176,36 @@ function ExpandedPanel({
         }
       />
       <NewChatButton setActive={setActive} switchToHistory={switchToHistory} />
+      <TooltipAnchor
+        side={tooltipSide}
+        description="AI 生图工作台"
+        render={
+          <Button
+            size="icon"
+            variant="nav"
+            aria-label="AI 生图工作台"
+            className="h-9 w-9 rounded-lg"
+            onClick={() => setShowImageStudio(true)}
+          >
+            <Sparkles className="h-5 w-5 text-amber-500" aria-hidden="true" />
+          </Button>
+        }
+      />
+      <TooltipAnchor
+        side={tooltipSide}
+        description="积分与卡密充值"
+        render={
+          <Button
+            size="icon"
+            variant="nav"
+            aria-label="积分与卡密充值"
+            className="h-9 w-9 rounded-lg"
+            onClick={() => setShowRedeem(true)}
+          >
+            <Coins className="h-5 w-5" aria-hidden="true" />
+          </Button>
+        }
+      />
       <AgentMarketplaceButton />
       <div className="border-border-inset mx-2 border-b" />
       <div className="flex flex-col gap-1 overflow-y-auto">

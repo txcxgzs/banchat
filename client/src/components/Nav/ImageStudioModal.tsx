@@ -70,6 +70,7 @@ export function ImageStudioModal({
   const queryClient = useQueryClient();
 
   const [models, setModels] = useState<ImageModel[]>([]);
+  const [templates, setTemplates] = useState(TEMPLATES);
   const [modelId, setModelId] = useState('flux-schnell');
   const [size, setSize] = useState('1024x1024');
   const [quality, setQuality] = useState<'standard' | 'hd'>('standard');
@@ -95,11 +96,12 @@ export function ImageStudioModal({
   const loadStudio = useCallback(async () => {
     if (!token) return;
     try {
-      const [mRes, gRes] = await Promise.all([
+      const [mRes, gRes, cRes] = await Promise.all([
         fetch('/billing/images/models'),
         fetch('/billing/images/gallery?limit=24', {
           headers: { Authorization: `Bearer ${token}` },
         }),
+        fetch('/billing/public-config'),
       ]);
       if (mRes.ok) {
         const data = await mRes.json();
@@ -108,6 +110,12 @@ export function ImageStudioModal({
       if (gRes.ok) {
         const data = await gRes.json();
         setTasks(data.tasks ?? []);
+      }
+      if (cRes.ok) {
+        const data = await cRes.json();
+        if (Array.isArray(data.imageTemplates) && data.imageTemplates.length) {
+          setTemplates(data.imageTemplates);
+        }
       }
     } catch {
       /* Billing service may be offline in local dev */
@@ -237,7 +245,7 @@ export function ImageStudioModal({
               <div className="mb-1.5 flex items-center justify-between">
                 <label className="text-text-secondary text-xs font-medium">画面描述 (Prompt)</label>
                 <div className="flex gap-1">
-                  {TEMPLATES.map((tpl) => (
+                  {templates.map((tpl) => (
                     <button
                       key={tpl.label}
                       type="button"

@@ -1,4 +1,4 @@
-import { useMemo, useCallback } from 'react';
+import { useMemo, useCallback, useState, useEffect } from 'react';
 import { EModelEndpoint } from 'librechat-data-provider';
 import { ChatStarters } from '@librechat/chat/components';
 import {
@@ -46,6 +46,18 @@ const ConversationStarters = () => {
     [conversation?.spec, startupConfig],
   );
 
+  const [siteStarters, setSiteStarters] = useState<string[]>([]);
+  useEffect(() => {
+    fetch('/billing/public-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.landingPrompts)) {
+          setSiteStarters(data.landingPrompts);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
   const conversation_starters = useMemo(() => {
     if (entity?.conversation_starters?.length) {
       return entity.conversation_starters;
@@ -59,8 +71,9 @@ const ConversationStarters = () => {
       return [];
     }
 
-    return documentsMap.get(entity?.id ?? '')?.conversation_starters ?? [];
-  }, [documentsMap, isAgent, entity, modelSpec]);
+    const docStarters = documentsMap.get(entity?.id ?? '')?.conversation_starters ?? [];
+    return docStarters.length ? docStarters : siteStarters;
+  }, [documentsMap, isAgent, entity, modelSpec, siteStarters]);
 
   const { submitMessage } = useSubmitMessage();
   const sendConversationStarter = useCallback(

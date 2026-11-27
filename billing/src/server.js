@@ -25,6 +25,20 @@ const JWT_SECRET = process.env.JWT_SECRET || '';
 const ADMIN_KEY = process.env.BILLING_ADMIN_KEY || '';
 const WEBHOOK_SECRET = process.env.BILLING_WEBHOOK_SECRET || '';
 
+const DEFAULT_LANDING_PROMPTS = [
+  '帮我写一篇吸引眼球的种草文案，主题是极简桌面好物',
+  '把下面这段报错日志分析一下，给出排查步骤和修复代码',
+  '把我的工作内容整理成条理清晰、突出重点的周报',
+  '帮我润色一段英文商务邮件，要求礼貌且专业',
+];
+
+const DEFAULT_IMAGE_TEMPLATES = [
+  { label: '电商白底图', prompt: '极简高端护肤品玻璃瓶，纯白影棚背景，柔和商业布光，高清质感，8k' },
+  { label: '小红书封面', prompt: '治愈系桌面美学，拿铁咖啡与笔记本，温暖午后阳光，胶片色调' },
+  { label: '二次元头像', prompt: '精致日系二次元少女半身像，樱花飘落，通透光影，新海诚画风' },
+  { label: '3D 科技图标', prompt: '磨砂玻璃质感 3D 立体图标，渐变蓝紫色光效，深色干净背景，Octane 渲染' },
+];
+
 const DEFAULT_PLANS = [
   { id: 'pack_small', name: '体验包', priceCny: 9.9, credits: 10000, description: '约 100 次轻量对话或 20 张生图' },
   { id: 'pack_pro', name: '进阶包', priceCny: 29.9, credits: 35000, description: '赠送 16% 积分，适合日常高频使用' },
@@ -129,6 +143,8 @@ async function main() {
         announcement: s.announcement || '',
         allowRegistration: Boolean(s.allowRegistration),
         requireInviteCode: s.requireInviteCode !== false,
+        landingPrompts: Array.isArray(s.landingPrompts) && s.landingPrompts.length ? s.landingPrompts : DEFAULT_LANDING_PROMPTS,
+        imageTemplates: Array.isArray(s.imageTemplates) && s.imageTemplates.length ? s.imageTemplates : DEFAULT_IMAGE_TEMPLATES,
       });
     }),
   );

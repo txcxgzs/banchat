@@ -18,8 +18,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ArchivedChatsModal } from '~/components/Nav/SettingsTabs/General/ArchivedChatsModal';
-import { ImageStudioModal } from '~/components/Nav/ImageStudioModal';
-import { RedeemModal } from '~/components/Nav/RedeemModal';
+import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useGetStartupConfig } from '~/data-provider';
@@ -114,8 +113,8 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const setFilesDialogTrigger = useSetAtom(filesDialogTriggerAtom);
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
   const [showArchived, setShowArchived] = useState(false);
-  const [showRedeem, setShowRedeem] = useState(false);
-  const [showImageStudio, setShowImageStudio] = useState(false);
+  const setShowRedeem = useSetAtom(redeemModalOpenAtom);
+  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */
   const railSide = inlineSide(useDirection(), 'end');
@@ -214,20 +213,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         <ArchivedChatsModal
           open={showArchived}
           onOpenChange={setShowArchived}
-          triggerRef={accountSettingsButtonRef}
-        />
-      )}
-      {showRedeem && (
-        <RedeemModal
-          open={showRedeem}
-          onOpenChange={setShowRedeem}
-          triggerRef={accountSettingsButtonRef}
-        />
-      )}
-      {showImageStudio && (
-        <ImageStudioModal
-          open={showImageStudio}
-          onOpenChange={setShowImageStudio}
           triggerRef={accountSettingsButtonRef}
         />
       )}
