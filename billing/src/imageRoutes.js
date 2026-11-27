@@ -14,7 +14,16 @@ function registerImageRoutes(app, { store, requireUser, asyncHandler }) {
       const dbModels = typeof store.listImageModels === 'function'
         ? await store.listImageModels({ activeOnly: true })
         : [];
-      res.json({ models: dbModels.length ? dbModels : IMAGE_MODELS });
+      const source = dbModels.length ? dbModels : IMAGE_MODELS;
+      res.json({
+        models: source.map((m) => ({
+          id: m.id,
+          name: m.name,
+          badge: m.badge,
+          description: m.description,
+          baseCredits: m.baseCredits,
+        })),
+      });
     }),
   );
 

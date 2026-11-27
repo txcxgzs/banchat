@@ -133,7 +133,13 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         enabled: req.body?.enabled !== false,
         note: String(req.body?.note || '').trim(),
       });
-      res.json({ channel: saved });
+      res.json({
+        channel: {
+          ...saved,
+          apiKey: undefined,
+          apiKeyMasked: saved?.apiKey ? `${saved.apiKey.slice(0, 6)}***${saved.apiKey.slice(-4)}` : '',
+        },
+      });
     }),
   );
 
@@ -270,7 +276,13 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     requireAdmin,
     asyncHandler(async (_req, res) => {
       const models = await store.listImageModels({ activeOnly: false });
-      res.json({ models });
+      res.json({
+        models: models.map((m) => ({
+          ...m,
+          apiKey: undefined,
+          hasApiKey: Boolean(m.apiKey),
+        })),
+      });
     }),
   );
 
