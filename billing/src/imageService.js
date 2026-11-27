@@ -222,7 +222,7 @@ async function startImageGeneration(store, { userId, prompt, modelId, size = '10
       const items = await callUpstreamImageApi({
         upstreamUrl,
         apiKey,
-        model: modelId,
+        model: model.upstreamModel || modelId,
         prompt: fullPrompt,
         size,
         quality,

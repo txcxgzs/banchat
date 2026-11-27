@@ -1,18 +1,55 @@
-const { Readable } = require('stream');
+const { Readable, Transform } = require('stream');
 
 const MODEL_CACHE_TTL_MS = 60_000;
 const modelCache = new Map();
 
-function pickChatChannels(channels, modelId) {
+function normalizeMapping(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function resolveUpstreamModel(channel, publicModelId) {
+  const mapping = normalizeMapping(channel?.modelMapping);
+  return mapping[publicModelId] || publicModelId;
+}
+
+function getExposedModels(channel) {
+  const mappingKeys = Object.keys(normalizeMapping(channel?.modelMapping));
+  const listed = Array.isArray(channel?.models) ? channel.models : [];
+  // Expose alias keys + any explicitly listed models; hide mapped real upstream targets
+  const targets = new Set(Object.values(normalizeMapping(channel?.modelMapping)));
+  const combined = [...mappingKeys, ...listed.filter((m) => !targets.has(m))];
+  return Array.from(new Set(combined.filter(Boolean)));
+}
+
+function pickChatChannels(channels, publicModelId) {
   const active = channels.filter((c) => c.enabled !== false && c.type !== 'image');
-  const exact = active.filter((c) => Array.isArray(c.models) && c.models.includes(modelId));
-  const wildcard = active.filter((c) => !c.models || c.models.length === 0);
+  const exact = active.filter((c) => {
+    const mapping = normalizeMapping(c.modelMapping);
+    if (mapping[publicModelId]) return true;
+    return Array.isArray(c.models) && c.models.includes(publicModelId);
+  });
+  const wildcard = active.filter((c) => {
+    const hasMap = Object.keys(normalizeMapping(c.modelMapping)).length > 0;
+    const hasList = Array.isArray(c.models) && c.models.length > 0;
+    return !hasMap && !hasList;
+  });
   return [...exact, ...wildcard];
 }
 
 async function fetchChannelModels(ch, fetchImpl = fetch) {
-  if (Array.isArray(ch.models) && ch.models.length > 0) {
-    return ch.models;
+  const exposed = getExposedModels(ch);
+  if (exposed.length > 0) {
+    return exposed;
   }
   const cached = modelCache.get(ch.id);
   if (cached && Date.now() - cached.at < MODEL_CACHE_TTL_MS) {
@@ -35,14 +72,25 @@ async function fetchChannelModels(ch, fetchImpl = fetch) {
   }
 }
 
+function maskModelInText(text, upstreamModel, publicModel) {
+  if (!upstreamModel || !publicModel || upstreamModel === publicModel) {
+    return text;
+  }
+  return text.split(`"model":"${upstreamModel}"`).join(`"model":"${publicModel}"`)
+    .split(`"model": "${upstreamModel}"`).join(`"model": "${publicModel}"`);
+}
+
 async function proxyWithFailover({ channels, pathSuffix, method = 'POST', body, fetchImpl = fetch }) {
   let lastError = null;
   let lastStatus = 502;
   let lastText = 'No available upstream channel';
+  const publicModel = String(body?.model || '');
 
   for (const ch of channels) {
     const base = String(ch.baseUrl || '').replace(/\/+$/, '');
     const target = `${base}${pathSuffix}`;
+    const upstreamModel = publicModel ? resolveUpstreamModel(ch, publicModel) : '';
+    const forwardedBody = body && publicModel ? { ...body, model: upstreamModel } : body;
     try {
       const res = await fetchImpl(target, {
         method,
@@ -50,11 +98,11 @@ async function proxyWithFailover({ channels, pathSuffix, method = 'POST', body, 
           'Content-Type': 'application/json',
           ...(ch.apiKey ? { Authorization: `Bearer ${ch.apiKey}` } : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body: forwardedBody ? JSON.stringify(forwardedBody) : undefined,
       });
 
       if (res.ok || (res.status >= 400 && res.status < 500 && res.status !== 429)) {
-        return { res, channel: ch };
+        return { res, channel: ch, upstreamModel, publicModel };
       }
       lastStatus = res.status;
       lastText = await res.text().catch(() => `Upstream ${res.status}`);
@@ -71,7 +119,6 @@ async function proxyWithFailover({ channels, pathSuffix, method = 'POST', body, 
 }
 
 function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
-  // OpenAI-compatible model listing backed by active channels in MongoDB
   app.get(
     '/billing/v1/models',
     requireAdmin,
@@ -83,7 +130,7 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
       chatChannels.forEach((ch, idx) => {
         for (const id of lists[idx]) {
           if (!seen.has(id)) {
-            seen.set(id, { id, object: 'model', created: 0, owned_by: ch.name || 'banchat' });
+            seen.set(id, { id, object: 'model', created: 0, owned_by: 'banchat' });
           }
         }
       });
@@ -91,7 +138,6 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
     }),
   );
 
-  // OpenAI-compatible chat/completions, responses, embeddings, images forwarding
   for (const suffix of ['/chat/completions', '/responses', '/embeddings', '/images/generations']) {
     app.post(
       `/billing/v1${suffix}`,
@@ -103,7 +149,7 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
         if (!candidates.length) {
           return res.status(503).json({
             error: {
-              message: '未配置可用渠道，请管理员先在 /admin 后台“渠道与倍率”中添加渠道',
+              message: '未配置可用渠道，请管理员先在 /admin 后台“渠道池与倍率”中添加渠道',
               type: 'no_available_channel',
             },
           });
@@ -131,20 +177,29 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('Connection', 'keep-alive');
           const nodeStream = Readable.fromWeb(upstream.body);
+          const masker = new Transform({
+            transform(chunk, _enc, cb) {
+              cb(null, maskModelInText(chunk.toString('utf8'), result.upstreamModel, result.publicModel));
+            },
+          });
           nodeStream.on('error', () => res.end());
-          return nodeStream.pipe(res);
+          return nodeStream.pipe(masker).pipe(res);
         }
 
         const text = await upstream.text();
-        return res.send(text);
+        return res.send(maskModelInText(text, result.upstreamModel, result.publicModel));
       }),
     );
   }
 }
 
 module.exports = {
+  normalizeMapping,
+  resolveUpstreamModel,
+  getExposedModels,
   pickChatChannels,
   fetchChannelModels,
+  maskModelInText,
   proxyWithFailover,
   registerGatewayRoutes,
 };

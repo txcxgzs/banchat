@@ -13,6 +13,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
     badge: '通用',
     baseCredits: '20',
     description: '',
+    upstreamModel: '',
     upstreamUrl: '',
     apiKey: '',
   });
@@ -55,7 +56,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
         <Button
           size="sm"
           onClick={() => {
-            setForm({ id: '', name: '', badge: '通用', baseCredits: '20', description: '', upstreamUrl: '', apiKey: '' });
+            setForm({ id: '', name: '', badge: '通用', baseCredits: '20', description: '', upstreamModel: '', upstreamUrl: '', apiKey: '' });
             setModalOpen(true);
           }}
           className="gap-1.5 text-xs"
@@ -108,6 +109,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                           badge: m.badge || '',
                           baseCredits: String(m.baseCredits),
                           description: m.description || '',
+                          upstreamModel: m.upstreamModel || '',
                           upstreamUrl: m.upstreamUrl || '',
                           apiKey: '',
                         });
@@ -175,6 +177,10 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
             <div>
               <label className="text-text-secondary mb-1 block">简介说明</label>
               <Input name="img_model_desc" autoComplete="off" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
+            </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">可选：重定向到的上游真实模型名（对外隐藏真实名）</label>
+              <Input name="img_upstream_model" autoComplete="off" placeholder="留空则直接使用上方模型 ID，如 flux-pro-1.1" value={form.upstreamModel} onChange={(e) => setForm({ ...form, upstreamModel: e.target.value })} />
             </div>
             <div>
               <label className="text-text-secondary mb-1 block">可选：独立上游 URL（留空则自动匹配渠道池）</label>

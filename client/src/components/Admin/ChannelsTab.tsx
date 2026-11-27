@@ -19,6 +19,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     baseUrl: '',
     apiKey: '',
     models: '',
+    modelMapping: '',
     priority: '10',
     weight: '100',
   });
@@ -45,7 +46,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
   }, [load]);
 
   const openNewChannel = () => {
-    setForm({ id: '', name: '', type: 'openai', baseUrl: '', apiKey: '', models: '', priority: '10', weight: '100' });
+    setForm({ id: '', name: '', type: 'openai', baseUrl: '', apiKey: '', models: '', modelMapping: '', priority: '10', weight: '100' });
     setModalOpen(true);
   };
 
@@ -144,7 +145,11 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                   <div className="text-text-secondary mt-1 max-w-[220px] truncate">{ch.baseUrl}</div>
                 </td>
                 <td className="text-text-secondary max-w-[200px] truncate px-4 py-3">
-                  {ch.models?.length ? ch.models.join(', ') : '自动拉取全部模型'}
+                  {Object.keys(ch.modelMapping || {}).length > 0
+                    ? `重定向 ${Object.keys(ch.modelMapping).length} 个: ${Object.keys(ch.modelMapping).join(', ')}`
+                    : ch.models?.length
+                      ? ch.models.join(', ')
+                      : '自动拉取全部模型'}
                 </td>
                 <td className="px-4 py-3 tabular-nums">
                   {ch.lastLatencyMs != null ? (
@@ -171,6 +176,9 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                       size="sm"
                       variant="ghost"
                       onClick={() => {
+                        const mapStr = Object.entries(ch.modelMapping || {})
+                          .map(([k, v]) => `${k}=${v}`)
+                          .join('\n');
                         setForm({
                           id: ch.id,
                           name: ch.name,
@@ -178,6 +186,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                           baseUrl: ch.baseUrl,
                           apiKey: '',
                           models: (ch.models || []).join(','),
+                          modelMapping: mapStr,
                           priority: String(ch.priority ?? 10),
                           weight: String(ch.weight ?? 100),
                         });
@@ -289,6 +298,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
             <div>
               <label className="text-text-secondary mb-1 block">绑定模型（英文逗号分隔；留空则自动拉取上游全部模型）</label>
               <Input name="channel_models" autoComplete="off" placeholder="gpt-4o,claude-3-7-sonnet,flux-pro" value={form.models} onChange={(e) => setForm({ ...form, models: e.target.value })} />
+            </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">模型重定向映射（隐藏上游真实模型名，每行或逗号分隔：对外名=上游真实名）</label>
+              <textarea
+                rows={3}
+                value={form.modelMapping}
+                onChange={(e) => setForm({ ...form, modelMapping: e.target.value })}
+                placeholder={'banchat-pro=claude-3-7-sonnet-20250219\nbanchat-fast=gpt-4o-mini'}
+                className="bg-surface-secondary border-border-light w-full rounded-lg border p-2 font-mono text-xs outline-none"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div>

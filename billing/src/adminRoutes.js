@@ -121,6 +121,25 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
             .split(/[,\n]/)
             .map((s) => s.trim())
             .filter(Boolean);
+      const rawMap = req.body?.modelMapping;
+      let modelMapping = {};
+      if (rawMap && typeof rawMap === 'object' && !Array.isArray(rawMap)) {
+        modelMapping = rawMap;
+      } else if (typeof rawMap === 'string' && rawMap.trim()) {
+        const trimmed = rawMap.trim();
+        if (trimmed.startsWith('{')) {
+          try {
+            modelMapping = JSON.parse(trimmed);
+          } catch {
+            throw new BillingError('INVALID_INPUT', '模型重定向 JSON 格式错误');
+          }
+        } else {
+          for (const entry of trimmed.split(/[,\n]/)) {
+            const [pub, real] = entry.split('=').map((s) => s.trim());
+            if (pub && real) modelMapping[pub] = real;
+          }
+        }
+      }
       const saved = await store.upsertChannel({
         id,
         name,
@@ -128,6 +147,7 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         baseUrl,
         apiKey: String(req.body?.apiKey || '').trim(),
         models,
+        modelMapping,
         priority: Number(req.body?.priority ?? 10),
         weight: Number(req.body?.weight ?? 100),
         enabled: req.body?.enabled !== false,
@@ -305,6 +325,7 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         badge: String(req.body?.badge || '通用').trim(),
         description: String(req.body?.description || '').trim(),
         baseCredits,
+        upstreamModel: String(req.body?.upstreamModel || '').trim(),
         upstreamUrl: String(req.body?.upstreamUrl || '').trim(),
         apiKey: String(req.body?.apiKey || '').trim(),
         enabled: req.body?.enabled !== false,
