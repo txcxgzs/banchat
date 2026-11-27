@@ -24,11 +24,11 @@ balance:
   autoRefillEnabled: false
 
 endpoints:
-  # Any OpenAI-compatible upstream (e.g. NewAPI, official API, or other relays).
   custom:
-    - name: 'Upstream'
-      apiKey: '${UPSTREAM_API_KEY}'
-      baseURL: '${UPSTREAM_BASE_URL}'
+    # Routed through banchat-billing gateway so channels added in /admin take effect immediately.
+    - name: 'Banchat'
+      apiKey: '${BILLING_ADMIN_KEY}'
+      baseURL: 'http://billing:4000/billing/v1'
       models:
         default: ['gpt-4o-mini']
         fetch: true

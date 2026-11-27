@@ -7,6 +7,7 @@ const { IMAGE_MODELS } = require('./imageService');
 const { buildEpaySubmitUrl, verifyEpaySign } = require('./epay');
 const { registerImageRoutes } = require('./imageRoutes');
 const { registerAdminRoutes } = require('./adminRoutes');
+const { registerGatewayRoutes } = require('./gatewayRoutes');
 const {
   BillingError,
   holdCredits,
@@ -50,15 +51,15 @@ function requireUser(req, res, next) {
 
 function createRequireAdmin(store) {
   return async (req, res, next) => {
-    const key = req.headers['x-admin-key'] || '';
+    const auth = req.headers.authorization || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7) : '';
+    const key = req.headers['x-admin-key'] || bearer;
     if (ADMIN_KEY && key === ADMIN_KEY) {
       return next();
     }
-    const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-    if (token && JWT_SECRET) {
+    if (bearer && JWT_SECRET) {
       try {
-        const payload = jwt.verify(token, JWT_SECRET);
+        const payload = jwt.verify(bearer, JWT_SECRET);
         const userId = String(payload.id || payload.userId || payload.sub || '');
         if (userId && (await store.isAdminUser(userId))) {
           req.userId = userId;
@@ -215,6 +216,7 @@ async function main() {
 
   registerImageRoutes(app, { store, requireUser, asyncHandler });
   registerAdminRoutes(app, { store, requireAdmin, asyncHandler });
+  registerGatewayRoutes(app, { store, requireAdmin, asyncHandler });
 
   app.get(
     '/billing/plans',

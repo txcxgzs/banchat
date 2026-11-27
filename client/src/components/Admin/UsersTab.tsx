@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Button, Input } from '@librechat/client';
-import { Coins, FileText, Search, X } from 'lucide-react';
+import { Button, Input, OGDialog, OGDialogContent, OGDialogHeader, OGDialogTitle } from '@librechat/client';
+import { Coins, FileText, Search } from 'lucide-react';
 import { fmtDate } from './types';
 import type { AdminTabProps } from './types';
 
@@ -10,6 +10,8 @@ export function UsersTab({ api, notify }: AdminTabProps) {
   const [search, setSearch] = useState('');
   const [groups, setGroups] = useState<any[]>([]);
   const [inspectUser, setInspectUser] = useState<{ email: string; ledger: any[] } | null>(null);
+  const [adjustTarget, setAdjustTarget] = useState<{ id: string; email: string } | null>(null);
+  const [adjustForm, setAdjustForm] = useState({ delta: '1000', note: '管理员手动调账' });
 
   const load = useCallback(async () => {
     try {
@@ -29,153 +31,130 @@ export function UsersTab({ api, notify }: AdminTabProps) {
     load();
   }, [load]);
 
+  const submitAdjust = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adjustTarget) return;
+    try {
+      await api(`/billing/admin/users/${adjustTarget.id}/credits`, {
+        method: 'POST',
+        body: JSON.stringify({ delta: Number(adjustForm.delta), note: adjustForm.note }),
+      });
+      notify('调账成功');
+      setAdjustTarget(null);
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      {/* Group Discount Config */}
-      <div className="border-border-light bg-surface-secondary rounded-xl border p-4">
-        <div className="mb-3 text-sm font-semibold">用户分组与会员折扣</div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          {groups.map((g) => (
-            <div key={g.id} className="border-border-light bg-surface-primary rounded-lg border p-3 text-xs">
-              <div className="flex items-center justify-between font-semibold">
-                <span>{g.name} ({g.id})</span>
-                <span className="text-blue-500">{Math.round((g.discount || 1) * 100)}% 费率</span>
-              </div>
-              <div className="text-text-secondary mt-1">
-                每日赠送 {g.dailyFreeCredits} 积分 · 并发上限 {g.maxConcurrency}
-              </div>
-            </div>
-          ))}
-        </div>
+      <div>
+        <h2 className="text-lg font-semibold">用户与会员分组</h2>
+        <p className="text-text-secondary text-xs">管理用户等级折扣、积分调账与消费审计</p>
       </div>
 
-      {/* Users Table */}
-      <div className="border-border-light bg-surface-secondary rounded-xl border p-4">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+      {/* Group Cards */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+        {groups.map((g) => (
+          <div key={g.id} className="border-border-light bg-surface-secondary/40 rounded-2xl border p-4 text-xs">
+            <div className="flex items-center justify-between font-semibold">
+              <span>{g.name}</span>
+              <span className="rounded-full bg-blue-500/10 px-2 py-0.5 text-[11px] text-blue-600 dark:text-blue-400">
+                {Math.round((g.discount || 1) * 100)}% 费率
+              </span>
+            </div>
+            <div className="text-text-secondary mt-1.5">
+              每日签到 {Math.max(200, g.dailyFreeCredits || 0)} 积分 · 并发 {g.maxConcurrency}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Search + Users Table */}
+      <div className="border-border-light bg-surface-secondary/40 overflow-hidden rounded-2xl border">
+        <div className="border-border-light flex flex-wrap items-center justify-between gap-2 border-b p-4">
           <div className="flex items-center gap-2">
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索邮箱 / 用户名"
-              className="w-64"
+              className="w-60"
               onKeyDown={(e) => e.key === 'Enter' && load()}
             />
-            <Button size="sm" onClick={load} className="gap-1">
+            <Button size="sm" variant="outline" onClick={load} className="gap-1 text-xs">
               <Search className="h-3.5 w-3.5" />
               搜索
             </Button>
           </div>
           <span className="text-text-secondary text-xs">共 {total} 位用户</span>
         </div>
+
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="text-text-secondary border-border-light border-b">
+            <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
               <tr>
-                <th className="py-2">用户</th>
-                <th className="py-2">分组</th>
-                <th className="py-2">角色</th>
-                <th className="py-2">积分余额</th>
-                <th className="py-2">状态</th>
-                <th className="py-2">注册时间</th>
-                <th className="py-2">操作</th>
+                <th className="px-4 py-3 font-medium">用户</th>
+                <th className="px-4 py-3 font-medium">分组</th>
+                <th className="px-4 py-3 font-medium">角色</th>
+                <th className="px-4 py-3 font-medium">积分余额</th>
+                <th className="px-4 py-3 font-medium">状态</th>
+                <th className="px-4 py-3 font-medium">注册时间</th>
+                <th className="px-4 py-3 text-right font-medium">操作</th>
               </tr>
             </thead>
             <tbody className="divide-border-light divide-y">
               {users.map((u) => (
-                <tr key={u.id}>
-                  <td className="py-2.5">
+                <tr key={u.id} className="hover:bg-surface-hover/50 transition-colors">
+                  <td className="px-4 py-3">
                     <div className="font-medium">{u.name || '-'}</div>
                     <div className="text-text-secondary">{u.email}</div>
                   </td>
-                  <td className="py-2.5">
+                  <td className="px-4 py-3">
                     <select
                       value={u.group || 'default'}
                       onChange={async (e) => {
-                        await api(`/billing/admin/users/${u.id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ group: e.target.value }),
-                        });
+                        await api(`/billing/admin/users/${u.id}`, { method: 'PATCH', body: JSON.stringify({ group: e.target.value }) });
                         notify('分组已更新');
                         load();
                       }}
-                      className="bg-surface-primary border-border-light rounded border px-1.5 py-0.5 text-xs"
+                      className="bg-surface-primary border-border-light rounded-lg border px-2 py-1 text-xs"
                     >
-                      {(groups.length ? groups : [{ id: 'default', name: '普通' }]).map((g) => (
+                      {(groups.length ? groups : [{ id: 'default', name: '普通用户' }]).map((g) => (
                         <option key={g.id} value={g.id}>{g.name}</option>
                       ))}
                     </select>
                   </td>
-                  <td className="py-2.5">
+                  <td className="px-4 py-3">
                     <select
                       value={u.role || 'USER'}
                       onChange={async (e) => {
-                        await api(`/billing/admin/users/${u.id}`, {
-                          method: 'PATCH',
-                          body: JSON.stringify({ role: e.target.value }),
-                        });
+                        await api(`/billing/admin/users/${u.id}`, { method: 'PATCH', body: JSON.stringify({ role: e.target.value }) });
                         notify('角色已更新');
                         load();
                       }}
-                      className="bg-surface-primary border-border-light rounded border px-1.5 py-0.5 text-xs"
+                      className="bg-surface-primary border-border-light rounded-lg border px-2 py-1 text-xs"
                     >
                       <option value="USER">USER</option>
                       <option value="ADMIN">ADMIN</option>
                     </select>
                   </td>
-                  <td className="py-2.5 font-semibold tabular-nums">{u.tokenCredits.toLocaleString()}</td>
-                  <td className="py-2.5">
-                    <span className={`rounded-full px-2 py-0.5 ${u.disabled ? 'bg-red-500/15 text-red-500' : 'bg-emerald-500/15 text-emerald-500'}`}>
+                  <td className="px-4 py-3 font-semibold tabular-nums">{u.tokenCredits.toLocaleString()}</td>
+                  <td className="px-4 py-3">
+                    <span className={`rounded-full px-2 py-0.5 text-[11px] ${u.disabled ? 'bg-red-500/10 text-red-500' : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'}`}>
                       {u.disabled ? '已封禁' : '正常'}
                     </span>
                   </td>
-                  <td className="text-text-secondary py-2.5">{fmtDate(u.createdAt)}</td>
-                  <td className="py-2.5">
-                    <div className="flex gap-1.5">
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          const raw = window.prompt(`为 ${u.email} 增减积分（正数充值，负数扣减）:`);
-                          if (!raw) return;
-                          const note = window.prompt('调账备注:', '管理员手动调账') || '管理员调账';
-                          try {
-                            await api(`/billing/admin/users/${u.id}/credits`, {
-                              method: 'POST',
-                              body: JSON.stringify({ delta: Number(raw), note }),
-                            });
-                            notify('调账成功');
-                            load();
-                          } catch (e: any) {
-                            notify(e.message, true);
-                          }
-                        }}
-                      >
-                        <Coins className="mr-1 h-3 w-3" />
-                        调账
+                  <td className="text-text-secondary px-4 py-3">{fmtDate(u.createdAt)}</td>
+                  <td className="px-4 py-3 text-right">
+                    <div className="inline-flex gap-1">
+                      <Button size="sm" variant="ghost" onClick={() => { setAdjustTarget({ id: u.id, email: u.email }); setAdjustForm({ delta: '1000', note: '管理员手动调账' }); }} className="h-7 px-2 text-xs">
+                        <Coins className="mr-1 h-3 w-3" />调账
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          const data = await api(`/billing/admin/users/${u.id}/ledger`);
-                          setInspectUser({ email: u.email, ledger: data.ledger || [] });
-                        }}
-                      >
-                        <FileText className="mr-1 h-3 w-3" />
-                        明细
+                      <Button size="sm" variant="ghost" onClick={async () => { const d = await api(`/billing/admin/users/${u.id}/ledger`); setInspectUser({ email: u.email, ledger: d.ledger || [] }); }} className="h-7 px-2 text-xs">
+                        <FileText className="mr-1 h-3 w-3" />明细
                       </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={async () => {
-                          await api(`/billing/admin/users/${u.id}`, {
-                            method: 'PATCH',
-                            body: JSON.stringify({ disabled: !u.disabled }),
-                          });
-                          notify(u.disabled ? '已解封' : '已封禁');
-                          load();
-                        }}
-                      >
+                      <Button size="sm" variant="ghost" onClick={async () => { await api(`/billing/admin/users/${u.id}`, { method: 'PATCH', body: JSON.stringify({ disabled: !u.disabled }) }); notify(u.disabled ? '已解封' : '已封禁'); load(); }} className="h-7 px-2 text-xs">
                         {u.disabled ? '解封' : '封禁'}
                       </Button>
                     </div>
@@ -187,36 +166,50 @@ export function UsersTab({ api, notify }: AdminTabProps) {
         </div>
       </div>
 
-      {/* User Ledger Drawer / Modal */}
-      {inspectUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={() => setInspectUser(null)}>
-          <div className="bg-surface-primary border-border-light max-h-[80vh] w-full max-w-2xl overflow-hidden rounded-xl border p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 flex items-center justify-between">
-              <strong className="text-sm">{inspectUser.email} · 消费与充值明细</strong>
-              <button type="button" onClick={() => setInspectUser(null)} className="text-text-secondary hover:text-text-primary">
-                <X className="h-4 w-4" />
-              </button>
+      {/* Adjust Credits Modal */}
+      <OGDialog open={Boolean(adjustTarget)} onOpenChange={(v) => !v && setAdjustTarget(null)}>
+        <OGDialogContent className="w-11/12 max-w-sm">
+          <OGDialogHeader><OGDialogTitle>积分调账 · {adjustTarget?.email}</OGDialogTitle></OGDialogHeader>
+          <form onSubmit={submitAdjust} className="space-y-3 text-xs">
+            <div>
+              <label className="text-text-secondary mb-1 block">增减积分（正数充值，负数扣减）</label>
+              <Input type="number" required value={adjustForm.delta} onChange={(e) => setAdjustForm({ ...adjustForm, delta: e.target.value })} />
             </div>
-            <div className="max-h-96 space-y-1.5 overflow-y-auto text-xs">
-              {inspectUser.ledger.length === 0 ? (
-                <div className="text-text-secondary py-8 text-center">暂无记录</div>
-              ) : (
-                inspectUser.ledger.map((item, idx) => (
-                  <div key={idx} className="border-border-light flex items-center justify-between border-b pb-1.5">
-                    <span className="truncate pr-3">{item.note || item.type}</span>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span className="text-text-secondary">{fmtDate(item.createdAt)}</span>
-                      <span className={`font-medium tabular-nums ${item.delta >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
-                        {item.delta >= 0 ? `+${item.delta}` : item.delta}
-                      </span>
-                    </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">调账备注</label>
+              <Input value={adjustForm.note} onChange={(e) => setAdjustForm({ ...adjustForm, note: e.target.value })} />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button type="button" variant="outline" onClick={() => setAdjustTarget(null)}>取消</Button>
+              <Button type="submit">确认调账</Button>
+            </div>
+          </form>
+        </OGDialogContent>
+      </OGDialog>
+
+      {/* User Ledger Modal */}
+      <OGDialog open={Boolean(inspectUser)} onOpenChange={(v) => !v && setInspectUser(null)}>
+        <OGDialogContent className="w-11/12 max-w-2xl">
+          <OGDialogHeader><OGDialogTitle>{inspectUser?.email} · 消费与充值明细</OGDialogTitle></OGDialogHeader>
+          <div className="max-h-96 space-y-2 overflow-y-auto text-xs">
+            {inspectUser?.ledger.length === 0 ? (
+              <div className="text-text-secondary py-10 text-center">暂无流水记录</div>
+            ) : (
+              inspectUser?.ledger.map((item, idx) => (
+                <div key={idx} className="border-border-light flex items-center justify-between border-b pb-2">
+                  <span className="truncate pr-3">{item.note || item.type}</span>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="text-text-secondary">{fmtDate(item.createdAt)}</span>
+                    <span className={`font-medium tabular-nums ${item.delta >= 0 ? 'text-emerald-500' : 'text-red-500'}`}>
+                      {item.delta >= 0 ? `+${item.delta}` : item.delta}
+                    </span>
                   </div>
-                ))
-              )}
-            </div>
+                </div>
+              ))
+            )}
           </div>
-        </div>
-      )}
+        </OGDialogContent>
+      </OGDialog>
     </div>
   );
 }

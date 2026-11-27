@@ -181,20 +181,21 @@ class MongoStore {
 
   async upsertImageModel(model) {
     const now = new Date();
+    const setFields = {
+      name: model.name,
+      badge: model.badge || '通用',
+      description: model.description || '',
+      baseCredits: Number(model.baseCredits),
+      upstreamUrl: model.upstreamUrl || '',
+      enabled: model.enabled !== false,
+      sortOrder: Number(model.sortOrder ?? 10),
+      updatedAt: now,
+    };
+    if (model.apiKey) setFields.apiKey = model.apiKey;
     return this.imageModels.findOneAndUpdate(
       { id: model.id },
       {
-        $set: {
-          name: model.name,
-          badge: model.badge || '通用',
-          description: model.description || '',
-          baseCredits: Number(model.baseCredits),
-          upstreamUrl: model.upstreamUrl || '',
-          apiKey: model.apiKey || '',
-          enabled: model.enabled !== false,
-          sortOrder: Number(model.sortOrder ?? 10),
-          updatedAt: now,
-        },
+        $set: setFields,
         $setOnInsert: { id: model.id, createdAt: now },
       },
       { upsert: true, returnDocument: 'after' },
@@ -346,21 +347,22 @@ class MongoStore {
 
   async upsertChannel(ch) {
     const now = new Date();
+    const setFields = {
+      name: ch.name,
+      type: ch.type || 'openai',
+      baseUrl: ch.baseUrl,
+      models: Array.isArray(ch.models) ? ch.models : [],
+      priority: Number(ch.priority ?? 10),
+      weight: Number(ch.weight ?? 100),
+      enabled: ch.enabled !== false,
+      note: ch.note || '',
+      updatedAt: now,
+    };
+    if (ch.apiKey) setFields.apiKey = ch.apiKey;
     return this.channels.findOneAndUpdate(
       { id: ch.id },
       {
-        $set: {
-          name: ch.name,
-          type: ch.type || 'openai',
-          baseUrl: ch.baseUrl,
-          apiKey: ch.apiKey,
-          models: Array.isArray(ch.models) ? ch.models : [],
-          priority: Number(ch.priority ?? 10),
-          weight: Number(ch.weight ?? 100),
-          enabled: ch.enabled !== false,
-          note: ch.note || '',
-          updatedAt: now,
-        },
+        $set: setFields,
         $setOnInsert: { id: ch.id, createdAt: now, lastLatencyMs: null, lastTestOk: null },
       },
       { upsert: true, returnDocument: 'after' },
