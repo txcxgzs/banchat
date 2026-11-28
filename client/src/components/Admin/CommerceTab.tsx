@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Button, Input, OGDialog, OGDialogContent, OGDialogHeader, OGDialogTitle } from '@librechat/client';
-import { Copy, Download, Pencil, Plus, Trash2 } from 'lucide-react';
-import { fmtDate } from './types';
+import { ArrowRight, Copy, Download, Image as ImageIcon, Pencil, Plus, Trash2 } from 'lucide-react';
+import { BTN_PRIMARY_CLS, CARD_CLS, fmtDate, TABLE_HEAD_CLS } from './types';
 import type { AdminTabProps } from './types';
 
 export function ImageModelsTab({ api, notify }: AdminTabProps) {
@@ -50,8 +50,8 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">生图模型管理</h2>
-          <p className="text-text-secondary text-xs">配置生图工作台展示的模型列表与单张基础积分，可单独指定上游或自动匹配渠道池</p>
+          <h2 className="text-base font-semibold tracking-tight">生图模型管理</h2>
+          <p className="text-text-secondary text-xs">配置生图工作台对外展示的模型名称、单张积分及上游真实模型重定向</p>
         </div>
         <Button
           size="sm"
@@ -59,41 +59,68 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
             setForm({ id: '', name: '', badge: '通用', baseCredits: '20', description: '', upstreamModel: '', upstreamUrl: '', apiKey: '' });
             setModalOpen(true);
           }}
-          className="gap-1.5 text-xs"
+          className={`h-8 gap-1.5 rounded-lg text-xs ${BTN_PRIMARY_CLS}`}
         >
           <Plus className="h-3.5 w-3.5" />
           新增模型
         </Button>
       </div>
 
-      <div className="border-border-light bg-surface-secondary/40 overflow-x-auto rounded-2xl border">
+      <div className={`${CARD_CLS} overflow-x-auto`}>
         <table className="w-full text-left text-xs">
-          <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
+          <thead className={TABLE_HEAD_CLS}>
             <tr>
-              <th className="px-4 py-3 font-medium">模型 ID</th>
-              <th className="px-4 py-3 font-medium">名称与说明</th>
-              <th className="px-4 py-3 font-medium">标签</th>
-              <th className="px-4 py-3 font-medium">单张积分</th>
-              <th className="px-4 py-3 font-medium">上游路由</th>
-              <th className="px-4 py-3 font-medium">状态</th>
-              <th className="px-4 py-3 text-right font-medium">操作</th>
+              <th className="px-4 py-3">对外模型</th>
+              <th className="px-4 py-3">标签</th>
+              <th className="px-4 py-3">单张基础积分</th>
+              <th className="px-4 py-3">上游路由 / 重定向</th>
+              <th className="px-4 py-3">状态</th>
+              <th className="px-4 py-3 text-right">操作</th>
             </tr>
           </thead>
           <tbody className="divide-border-light divide-y">
             {models.map((m) => (
               <tr key={m.id} className="hover:bg-surface-hover/50 transition-colors">
-                <td className="px-4 py-3 font-mono font-medium">{m.id}</td>
                 <td className="px-4 py-3">
-                  <div className="font-medium">{m.name}</div>
-                  <div className="text-text-secondary">{m.description}</div>
+                  <div className="flex items-center gap-2.5">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-violet-500/10 text-violet-600 dark:text-violet-400">
+                      <ImageIcon className="h-3.5 w-3.5" />
+                    </span>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold">{m.name}</span>
+                        <span className="bg-surface-secondary text-text-secondary rounded px-1.5 py-0.5 font-mono text-[11px]">{m.id}</span>
+                      </div>
+                      <div className="text-text-secondary mt-0.5 text-[11px]">{m.description}</div>
+                    </div>
+                  </div>
                 </td>
                 <td className="px-4 py-3">
-                  <span className="bg-surface-secondary rounded-md px-2 py-0.5 text-[11px]">{m.badge}</span>
+                  <span className="rounded-md bg-blue-500/10 px-2 py-0.5 text-[11px] font-medium text-blue-600 dark:text-blue-400">
+                    {m.badge || '通用'}
+                  </span>
                 </td>
-                <td className="px-4 py-3 font-semibold tabular-nums">{m.baseCredits}</td>
-                <td className="text-text-secondary max-w-[180px] truncate px-4 py-3">{m.upstreamUrl || '自动匹配渠道池'}</td>
+                <td className="px-4 py-3 font-semibold tabular-nums">
+                  <span className="rounded-md bg-amber-500/10 px-2 py-0.5 text-amber-600 dark:text-amber-400">
+                    {m.baseCredits} 积分
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-[11px]">
+                  <div className="text-text-secondary flex items-center gap-1.5">
+                    <span>{m.upstreamUrl || '自动匹配渠道池'}</span>
+                    {m.upstreamModel && (
+                      <>
+                        <ArrowRight className="h-3 w-3 shrink-0 text-violet-500" />
+                        <span className="rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-violet-600 dark:text-violet-400">
+                          {m.upstreamModel}
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </td>
                 <td className="px-4 py-3">
-                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] ${m.enabled !== false ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600'}`}>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${m.enabled !== false ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600'}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${m.enabled !== false ? 'bg-emerald-500' : 'bg-amber-500'}`} />
                     {m.enabled !== false ? '已上架' : '已下架'}
                   </span>
                 </td>
@@ -192,7 +219,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
             </div>
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>取消</Button>
-              <Button type="submit">保存模型</Button>
+              <Button type="submit" className={BTN_PRIMARY_CLS}>保存模型</Button>
             </div>
           </form>
         </OGDialogContent>
@@ -238,27 +265,29 @@ export function PlansTab({ api, notify }: AdminTabProps) {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">充值套餐管理</h2>
-          <p className="text-text-secondary text-xs">用户端积分中心实时读取此列表用于在线购买</p>
+          <h2 className="text-base font-semibold tracking-tight">充值套餐管理</h2>
+          <p className="text-text-secondary text-xs">用户钱包充值页实时读取此列表用于在线购买</p>
         </div>
-        <Button size="sm" onClick={() => { setForm({ id: '', name: '', priceCny: '19.9', credits: '20000', description: '' }); setModalOpen(true); }} className="gap-1.5 text-xs">
+        <Button size="sm" onClick={() => { setForm({ id: '', name: '', priceCny: '19.9', credits: '20000', description: '' }); setModalOpen(true); }} className={`h-8 gap-1.5 rounded-lg text-xs ${BTN_PRIMARY_CLS}`}>
           <Plus className="h-3.5 w-3.5" />
           新增套餐
         </Button>
       </div>
 
-      <div className="border-border-light bg-surface-secondary/40 overflow-x-auto rounded-2xl border">
+      <div className={`${CARD_CLS} overflow-x-auto`}>
         <table className="w-full text-left text-xs">
-          <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
-            <tr><th className="px-4 py-3 font-medium">ID</th><th className="px-4 py-3 font-medium">名称</th><th className="px-4 py-3 font-medium">价格</th><th className="px-4 py-3 font-medium">积分</th><th className="px-4 py-3 font-medium">说明</th><th className="px-4 py-3 text-right font-medium">操作</th></tr>
+          <thead className={TABLE_HEAD_CLS}>
+            <tr><th className="px-4 py-3">ID</th><th className="px-4 py-3">套餐名称</th><th className="px-4 py-3">售价</th><th className="px-4 py-3">到账积分</th><th className="px-4 py-3">说明</th><th className="px-4 py-3 text-right">操作</th></tr>
           </thead>
           <tbody className="divide-border-light divide-y">
             {plans.map((p) => (
-              <tr key={p.id}>
+              <tr key={p.id} className="hover:bg-surface-hover/50 transition-colors">
                 <td className="px-4 py-3 font-mono">{p.id}</td>
-                <td className="px-4 py-3 font-medium">{p.name}</td>
-                <td className="px-4 py-3 font-semibold">¥{p.priceCny}</td>
-                <td className="px-4 py-3 tabular-nums">{p.credits.toLocaleString()}</td>
+                <td className="px-4 py-3 font-semibold">{p.name}</td>
+                <td className="px-4 py-3 font-semibold text-emerald-600 dark:text-emerald-400">¥{p.priceCny}</td>
+                <td className="px-4 py-3 font-semibold tabular-nums">
+                  <span className="rounded bg-blue-500/10 px-2 py-0.5 text-blue-600 dark:text-blue-400">{p.credits.toLocaleString()}</span>
+                </td>
                 <td className="text-text-secondary px-4 py-3">{p.description}</td>
                 <td className="px-4 py-3 text-right">
                   <div className="inline-flex gap-1">
@@ -289,7 +318,7 @@ export function PlansTab({ api, notify }: AdminTabProps) {
             <Input placeholder="套餐说明" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} />
             <div className="flex justify-end gap-2 pt-2">
               <Button type="button" variant="outline" onClick={() => setModalOpen(false)}>取消</Button>
-              <Button type="submit">保存套餐</Button>
+              <Button type="submit" className={BTN_PRIMARY_CLS}>保存套餐</Button>
             </div>
           </form>
         </OGDialogContent>
@@ -333,49 +362,50 @@ export function CodesTab({ api, notify }: AdminTabProps) {
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h2 className="text-lg font-semibold">兑换码管理</h2>
+          <h2 className="text-base font-semibold tracking-tight">兑换码管理</h2>
           <p className="text-text-secondary text-xs">批量生成卡密用于发卡平台或人工售卖</p>
         </div>
         <div className="flex items-center gap-2">
-          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-surface-secondary border-border-light h-8 rounded-lg border px-2.5 text-xs">
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-surface-primary border-border-light h-8 rounded-lg border px-2.5 text-xs outline-none">
             <option value="">全部状态</option>
             <option value="unused">未使用</option>
             <option value="used">已使用</option>
           </select>
-          <Button size="sm" variant="outline" onClick={exportCsv} className="gap-1 text-xs"><Download className="h-3.5 w-3.5" />导出 CSV</Button>
-          <Button size="sm" onClick={() => setModalOpen(true)} className="gap-1 text-xs"><Plus className="h-3.5 w-3.5" />批量生成</Button>
+          <Button size="sm" variant="outline" onClick={exportCsv} className="h-8 gap-1 rounded-lg text-xs"><Download className="h-3.5 w-3.5" />导出 CSV</Button>
+          <Button size="sm" onClick={() => setModalOpen(true)} className={`h-8 gap-1 rounded-lg text-xs ${BTN_PRIMARY_CLS}`}><Plus className="h-3.5 w-3.5" />批量生成</Button>
         </div>
       </div>
 
       {generated.length > 0 && (
-        <div className="border-border-light bg-surface-secondary/60 space-y-2 rounded-2xl border p-4 text-xs">
+        <div className={`${CARD_CLS} space-y-2 p-4 text-xs`}>
           <div className="flex items-center justify-between">
             <span className="font-semibold">刚刚生成的 {generated.length} 张卡密</span>
             <Button size="sm" variant="outline" onClick={() => { navigator.clipboard.writeText(generated.join('\n')); notify('已复制到剪贴板'); }} className="h-7 gap-1 text-xs">
               <Copy className="h-3 w-3" />复制全部
             </Button>
           </div>
-          <pre className="bg-surface-primary border-border-light rounded-xl border p-3 font-mono">{generated.join('\n')}</pre>
+          <pre className="bg-surface-secondary/50 border-border-light rounded-lg border p-3 font-mono">{generated.join('\n')}</pre>
         </div>
       )}
 
-      <div className="border-border-light bg-surface-secondary/40 overflow-x-auto rounded-2xl border">
+      <div className={`${CARD_CLS} overflow-x-auto`}>
         <table className="w-full text-left text-xs">
-          <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
-            <tr><th className="px-4 py-3 font-medium">兑换码</th><th className="px-4 py-3 font-medium">面额</th><th className="px-4 py-3 font-medium">状态</th><th className="px-4 py-3 font-medium">使用者</th><th className="px-4 py-3 font-medium">时间</th><th className="px-4 py-3 text-right font-medium">操作</th></tr>
+          <thead className={TABLE_HEAD_CLS}>
+            <tr><th className="px-4 py-3">兑换码</th><th className="px-4 py-3">面额积分</th><th className="px-4 py-3">状态</th><th className="px-4 py-3">使用者</th><th className="px-4 py-3">生成时间</th><th className="px-4 py-3 text-right">操作</th></tr>
           </thead>
           <tbody className="divide-border-light divide-y">
             {codes.map((c) => (
-              <tr key={c.code}>
-                <td className="px-4 py-3 font-mono">{c.code}</td>
-                <td className="px-4 py-3 tabular-nums">{c.credits.toLocaleString()}</td>
+              <tr key={c.code} className="hover:bg-surface-hover/40">
+                <td className="px-4 py-3 font-mono font-medium">{c.code}</td>
+                <td className="px-4 py-3 font-semibold tabular-nums">{c.credits.toLocaleString()}</td>
                 <td className="px-4 py-3">
-                  <span className={`rounded-full px-2 py-0.5 text-[11px] ${c.status === 'unused' ? 'bg-emerald-500/10 text-emerald-500' : 'bg-surface-secondary text-text-secondary'}`}>
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${c.status === 'unused' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-surface-secondary text-text-secondary'}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${c.status === 'unused' ? 'bg-emerald-500' : 'bg-gray-400'}`} />
                     {c.status === 'unused' ? '未使用' : '已使用'}
                   </span>
                 </td>
                 <td className="text-text-secondary px-4 py-3">{c.usedBy || '-'}</td>
-                <td className="text-text-secondary px-4 py-3">{fmtDate(c.createdAt)}</td>
+                <td className="text-text-secondary whitespace-nowrap px-4 py-3 tabular-nums">{fmtDate(c.createdAt)}</td>
                 <td className="px-4 py-3 text-right">
                   {c.status === 'unused' && <Button size="sm" variant="ghost" onClick={async () => { await api(`/billing/admin/codes/${encodeURIComponent(c.code)}`, { method: 'DELETE' }); load(); }} className="h-7 px-2 text-xs text-red-500">作废</Button>}
                 </td>
@@ -394,7 +424,7 @@ export function CodesTab({ api, notify }: AdminTabProps) {
             <div><label className="text-text-secondary mb-1 block">生成数量（1-100）</label><Input type="number" value={form.count} onChange={(e) => setForm({ ...form, count: e.target.value })} /></div>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="outline" onClick={() => setModalOpen(false)}>取消</Button>
-              <Button onClick={async () => { try { const d = await api('/billing/admin/codes', { method: 'POST', body: JSON.stringify({ prefix: form.prefix, credits: Number(form.credits), count: Number(form.count) }) }); setGenerated(d.codes || []); notify(`已生成 ${(d.codes || []).length} 张卡密`); setModalOpen(false); load(); } catch (e: any) { notify(e.message, true); } }}>生成</Button>
+              <Button className={BTN_PRIMARY_CLS} onClick={async () => { try { const d = await api('/billing/admin/codes', { method: 'POST', body: JSON.stringify({ prefix: form.prefix, credits: Number(form.credits), count: Number(form.count) }) }); setGenerated(d.codes || []); notify(`已生成 ${(d.codes || []).length} 张卡密`); setModalOpen(false); load(); } catch (e: any) { notify(e.message, true); } }}>生成</Button>
             </div>
           </div>
         </OGDialogContent>
@@ -424,36 +454,42 @@ export function OrdersTab({ api, notify }: AdminTabProps) {
     <div className="space-y-5">
       <div className="flex items-center justify-between">
         <div>
-          <h2 className="text-lg font-semibold">订单与财务补单</h2>
+          <h2 className="text-base font-semibold tracking-tight">订单与财务补单</h2>
           <p className="text-text-secondary text-xs">查看在线充值订单，支持对漏回调的待支付订单手动补单</p>
         </div>
-        <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-surface-secondary border-border-light h-8 rounded-lg border px-2.5 text-xs">
+        <select value={filter} onChange={(e) => setFilter(e.target.value)} className="bg-surface-primary border-border-light h-8 rounded-lg border px-2.5 text-xs outline-none">
           <option value="">全部状态</option>
           <option value="pending">待支付</option>
           <option value="paid">已支付</option>
         </select>
       </div>
 
-      <div className="border-border-light bg-surface-secondary/40 overflow-x-auto rounded-2xl border">
+      <div className={`${CARD_CLS} overflow-x-auto`}>
         <table className="w-full text-left text-xs">
-          <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
-            <tr><th className="px-4 py-3 font-medium">订单号</th><th className="px-4 py-3 font-medium">用户</th><th className="px-4 py-3 font-medium">套餐</th><th className="px-4 py-3 font-medium">金额</th><th className="px-4 py-3 font-medium">积分</th><th className="px-4 py-3 font-medium">状态</th><th className="px-4 py-3 text-right font-medium">操作</th></tr>
+          <thead className={TABLE_HEAD_CLS}>
+            <tr><th className="px-4 py-3">订单号</th><th className="px-4 py-3">用户 ID</th><th className="px-4 py-3">套餐</th><th className="px-4 py-3">金额</th><th className="px-4 py-3">积分</th><th className="px-4 py-3">状态</th><th className="px-4 py-3">下单时间</th><th className="px-4 py-3 text-right">操作</th></tr>
           </thead>
           <tbody className="divide-border-light divide-y">
             {orders.map((o) => (
-              <tr key={o.orderId}>
-                <td className="px-4 py-3 font-mono">{o.orderId}</td>
-                <td className="text-text-secondary px-4 py-3">{o.userId}</td>
+              <tr key={o.orderId} className="hover:bg-surface-hover/40">
+                <td className="px-4 py-3 font-mono font-medium">{o.orderId}</td>
+                <td className="text-text-secondary px-4 py-3 font-mono text-[11px]">{o.userId}</td>
                 <td className="px-4 py-3">{o.planId}</td>
-                <td className="px-4 py-3 font-semibold">¥{o.amountCny}</td>
+                <td className="px-4 py-3 font-semibold text-emerald-600 dark:text-emerald-400">¥{o.amountCny}</td>
                 <td className="px-4 py-3 tabular-nums">{o.credits.toLocaleString()}</td>
-                <td className="px-4 py-3">{o.status === 'paid' ? '已支付' : '待支付'}</td>
+                <td className="px-4 py-3">
+                  <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${o.status === 'paid' ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-amber-500/10 text-amber-600'}`}>
+                    <span className={`h-1.5 w-1.5 rounded-full ${o.status === 'paid' ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                    {o.status === 'paid' ? '已支付' : '待支付'}
+                  </span>
+                </td>
+                <td className="text-text-secondary whitespace-nowrap px-4 py-3 tabular-nums">{fmtDate(o.createdAt)}</td>
                 <td className="px-4 py-3 text-right">
-                  {o.status === 'pending' && <Button size="sm" onClick={async () => { if (!window.confirm(`确认手动补单 ${o.orderId}?`)) return; await api(`/billing/admin/orders/${encodeURIComponent(o.orderId)}/fulfill`, { method: 'POST' }); notify('补单成功'); load(); }}>手动补单</Button>}
+                  {o.status === 'pending' && <Button size="sm" className={`h-7 text-xs ${BTN_PRIMARY_CLS}`} onClick={async () => { if (!window.confirm(`确认手动补单 ${o.orderId}?`)) return; await api(`/billing/admin/orders/${encodeURIComponent(o.orderId)}/fulfill`, { method: 'POST' }); notify('补单成功'); load(); }}>手动补单</Button>}
                 </td>
               </tr>
             ))}
-            {orders.length === 0 && <tr><td colSpan={7} className="text-text-secondary py-10 text-center">暂无订单记录</td></tr>}
+            {orders.length === 0 && <tr><td colSpan={8} className="text-text-secondary py-12 text-center">暂无订单记录</td></tr>}
           </tbody>
         </table>
       </div>

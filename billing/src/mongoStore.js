@@ -290,7 +290,26 @@ class MongoStore {
       this.ledger.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
       this.ledger.countDocuments(filter),
     ]);
-    return { logs, total };
+    const validUserIds = [
+      ...new Set(logs.map((l) => String(l.userId || '')).filter((id) => ObjectId.isValid(id))),
+    ].map((id) => new ObjectId(id));
+    let userMap = new Map();
+    if (validUserIds.length > 0 && this.users) {
+      const userDocs = await this.users
+        .find({ _id: { $in: validUserIds } }, { projection: { email: 1, name: 1, username: 1, group: 1 } })
+        .toArray();
+      userMap = new Map(userDocs.map((u) => [String(u._id), u]));
+    }
+    const enrichedLogs = logs.map((l) => {
+      const u = userMap.get(String(l.userId || ''));
+      return {
+        ...l,
+        userEmail: u?.email || '',
+        userName: u?.name || u?.username || '',
+        userGroup: u?.group || '',
+      };
+    });
+    return { logs: enrichedLogs, total };
   }
 
   async listAllImageTasks({ limit = 60, status = '' } = {}) {
