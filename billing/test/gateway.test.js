@@ -2,6 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   pickChatChannels,
+  sortChannelsByPriorityAndWeight,
   proxyWithFailover,
   resolveUpstreamModel,
   getExposedModels,
@@ -49,4 +50,19 @@ test('proxyWithFailover rewrites model to upstream target and maskModelInText hi
   const masked = maskModelInText(raw, out.upstreamModel, out.publicModel);
   assert.equal(masked.includes('secret-upstream-2'), false);
   assert.equal(masked.includes('banchat-pro'), true);
+});
+
+test('sortChannelsByPriorityAndWeight respects priority tiers and weighted selection', () => {
+  const channels = [
+    { id: 'low', priority: 5, weight: 999 },
+    { id: 'high-light', priority: 10, weight: 10 },
+    { id: 'high-heavy', priority: 10, weight: 90 },
+  ];
+  // With rng returning 0.5, roll on priority=10 pool is 0.5 * 100 = 50 -> picks high-heavy (weight 90) after high-light (10)
+  const sorted = sortChannelsByPriorityAndWeight(channels, () => 0.5);
+  assert.deepEqual(sorted.map((c) => c.id), ['high-heavy', 'high-light', 'low']);
+
+  // With rng returning 0.05, roll is 5 -> picks high-light first
+  const sortedLightFirst = sortChannelsByPriorityAndWeight(channels, () => 0.05);
+  assert.deepEqual(sortedLightFirst.map((c) => c.id), ['high-light', 'high-heavy', 'low']);
 });

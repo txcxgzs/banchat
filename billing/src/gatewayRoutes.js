@@ -31,7 +31,35 @@ function getExposedModels(channel) {
   return Array.from(new Set(combined.filter(Boolean)));
 }
 
-function pickChatChannels(channels, publicModelId) {
+function sortChannelsByPriorityAndWeight(channels, rng = Math.random) {
+  const byPriority = new Map();
+  for (const ch of channels) {
+    const p = Number(ch?.priority ?? 10);
+    if (!byPriority.has(p)) byPriority.set(p, []);
+    byPriority.get(p).push(ch);
+  }
+  const priorities = Array.from(byPriority.keys()).sort((a, b) => b - a);
+  const result = [];
+  for (const p of priorities) {
+    const pool = [...byPriority.get(p)];
+    while (pool.length > 0) {
+      const totalWeight = pool.reduce((sum, ch) => sum + Math.max(1, Number(ch?.weight ?? 100)), 0);
+      let roll = rng() * totalWeight;
+      let pickedIdx = pool.length - 1;
+      for (let i = 0; i < pool.length; i += 1) {
+        roll -= Math.max(1, Number(pool[i]?.weight ?? 100));
+        if (roll <= 0) {
+          pickedIdx = i;
+          break;
+        }
+      }
+      result.push(pool.splice(pickedIdx, 1)[0]);
+    }
+  }
+  return result;
+}
+
+function pickChatChannels(channels, publicModelId, rng = Math.random) {
   const active = channels.filter((c) => c.enabled !== false && c.type !== 'image');
   const exact = active.filter((c) => {
     const mapping = normalizeMapping(c.modelMapping);
@@ -43,7 +71,10 @@ function pickChatChannels(channels, publicModelId) {
     const hasList = Array.isArray(c.models) && c.models.length > 0;
     return !hasMap && !hasList;
   });
-  return [...exact, ...wildcard];
+  return [
+    ...sortChannelsByPriorityAndWeight(exact, rng),
+    ...sortChannelsByPriorityAndWeight(wildcard, rng),
+  ];
 }
 
 async function fetchChannelModels(ch, fetchImpl = fetch) {
@@ -169,6 +200,9 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
         }
 
         const upstream = result.res;
+        if (typeof store.incrementChannelStats === 'function' && result.channel?.id) {
+          store.incrementChannelStats(result.channel.id, { ok: upstream.ok }).catch(() => {});
+        }
         res.status(upstream.status);
         const contentType = upstream.headers.get('content-type');
         if (contentType) res.setHeader('Content-Type', contentType);
@@ -197,6 +231,7 @@ module.exports = {
   normalizeMapping,
   resolveUpstreamModel,
   getExposedModels,
+  sortChannelsByPriorityAndWeight,
   pickChatChannels,
   fetchChannelModels,
   maskModelInText,

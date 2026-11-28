@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { loginPage } from 'librechat-data-provider';
 import { Turnstile } from '@marsidev/react-turnstile';
@@ -41,7 +41,20 @@ const Registration: React.FC = () => {
   const location = useLocation();
   const queryParams = new URLSearchParams(location.search);
   const token = queryParams.get('token');
+  const [inviteCode, setInviteCode] = useState(() => (queryParams.get('ref') || '').toUpperCase());
+  const [requireInviteCode, setRequireInviteCode] = useState(false);
   const validTheme = isDark(theme) ? 'dark' : 'light';
+
+  useEffect(() => {
+    fetch('/billing/public-config')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((cfg) => {
+        if (cfg && typeof cfg.requireInviteCode === 'boolean') {
+          setRequireInviteCode(cfg.requireInviteCode);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // only require captcha if we have a siteKey
   const requireCaptcha = Boolean(startupConfig?.turnstile?.siteKey);
@@ -152,9 +165,14 @@ const Registration: React.FC = () => {
             className="mt-6"
             aria-label="Registration form"
             method="POST"
-            onSubmit={handleSubmit((data: TRegisterUser) =>
-              registerUser.mutate({ ...data, token: token ?? undefined }),
-            )}
+            onSubmit={handleSubmit((data: TRegisterUser) => {
+              const payload = {
+                ...data,
+                token: token ?? undefined,
+                ...(inviteCode.trim() ? { inviteCode: inviteCode.trim().toUpperCase() } : {}),
+              } as TRegisterUser;
+              registerUser.mutate(payload);
+            })}
           >
             {renderInput('name', 'com_auth_full_name', 'text', {
               required: localize('com_auth_name_required'),
@@ -207,6 +225,26 @@ const Registration: React.FC = () => {
               validate: (value: string) =>
                 value === password || localize('com_auth_password_not_match'),
             })}
+
+            <div className="mb-4">
+              <div className="relative">
+                <Input
+                  colorTransition
+                  id="inviteCode"
+                  type="text"
+                  autoComplete="off"
+                  required={requireInviteCode}
+                  value={inviteCode}
+                  onChange={(e) => setInviteCode(e.target.value.toUpperCase())}
+                  variant="floating"
+                  placeholder=" "
+                  aria-label={requireInviteCode ? '邀请码（必填）' : '邀请码（选填）'}
+                />
+                <label htmlFor="inviteCode" className={floatingLabel}>
+                  {requireInviteCode ? '邀请码（必填）' : '邀请码（选填，双方得奖励积分）'}
+                </label>
+              </div>
+            </div>
 
             {startupConfig?.turnstile?.siteKey && (
               <div className="my-4 flex justify-center">

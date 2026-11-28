@@ -207,6 +207,12 @@ const requireJwtAuth = (req, res, next) => {
         logAuthenticationFailure({ strategy, info, status: 401, err });
         return res.status(401).json({ message: 'Unauthorized' });
       }
+      if (user?.disabled === true) {
+        return res.status(403).json({
+          message: '账号已被封禁，请联系管理员',
+          code: 'USER_DISABLED',
+        });
+      }
       req.user = user;
       req.authStrategy = strategy;
       logFallbackSuccess(strategy);

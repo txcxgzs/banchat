@@ -47,8 +47,6 @@ const QUALITY_MULTIPLIER = {
   hd: 1.5,
 };
 
-const BLOCKED_TERMS = ['nsfw', 'nude', 'porn', 'hentai', 'gore', 'bloodshed'];
-
 function validatePromptSafety(prompt, extraTerms = null) {
   const text = String(prompt || '').trim();
   if (!text) {
@@ -57,9 +55,9 @@ function validatePromptSafety(prompt, extraTerms = null) {
   if (text.length > 2000) {
     throw new BillingError('INVALID_PROMPT', 'Prompt 长度不能超过 2000 字符');
   }
-  const terms = Array.isArray(extraTerms) && extraTerms.length ? extraTerms : BLOCKED_TERMS;
+  const terms = Array.isArray(extraTerms) ? extraTerms.filter(Boolean) : [];
   const lower = text.toLowerCase();
-  if (terms.some((term) => term && lower.includes(String(term).toLowerCase()))) {
+  if (terms.length > 0 && terms.some((term) => lower.includes(String(term).toLowerCase()))) {
     throw new BillingError('CONTENT_BLOCKED', '提示词包含受限内容，请调整后重试', 400);
   }
   return text;
@@ -98,19 +96,115 @@ function getGeneratedDir() {
   return dir;
 }
 
-async function callUpstreamImageApi({ upstreamUrl, apiKey, model, prompt, size, quality, n, fetchImpl = fetch }) {
+function getStagingDir(baseDir = getGeneratedDir()) {
+  const dir = path.join(baseDir, '_staging');
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+function cleanupExpiredStagingFiles(maxAgeMs = 30 * 60 * 1000, baseDir = getGeneratedDir()) {
+  const dir = getStagingDir(baseDir);
+  const cutoff = Date.now() - maxAgeMs;
+  let removed = 0;
+  try {
+    for (const entry of fs.readdirSync(dir)) {
+      const target = path.join(dir, entry);
+      try {
+        const stat = fs.statSync(target);
+        if (stat.isFile() && stat.mtimeMs < cutoff) {
+          fs.unlinkSync(target);
+          removed += 1;
+        }
+      } catch {
+        /* ignore single-file stat/unlink error */
+      }
+    }
+  } catch {
+    /* ignore readdir error */
+  }
+  return removed;
+}
+
+async function resolveReferenceBlob(referenceImage, fetchImpl = fetch) {
+  const raw = String(referenceImage || '').trim();
+  if (!raw) return null;
+  const dataMatch = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+  if (dataMatch) {
+    const mime = dataMatch[1];
+    const ext = mime.split('/')[1] || 'png';
+    const buf = Buffer.from(dataMatch[2], 'base64');
+    return { blob: new Blob([buf], { type: mime }), filename: `ref.${ext}` };
+  }
+  if (/^https?:\/\//i.test(raw)) {
+    const resp = await fetchImpl(raw);
+    if (!resp.ok) {
+      throw new Error(`参考图下载失败 (${resp.status})`);
+    }
+    const contentType = resp.headers.get('content-type') || 'image/png';
+    const arr = await resp.arrayBuffer();
+    const ext = contentType.split('/')[1]?.split(';')[0] || 'png';
+    return { blob: new Blob([arr], { type: contentType }), filename: `ref.${ext}` };
+  }
+  return null;
+}
+
+async function callUpstreamImageApi({
+  upstreamUrl,
+  apiKey,
+  model,
+  prompt,
+  negativePrompt = '',
+  size,
+  quality,
+  n,
+  referenceImage = '',
+  fetchImpl = fetch,
+}) {
   const base = String(upstreamUrl || '').replace(/\/+$/, '');
   if (!base || !apiKey) {
     throw new Error('未配置生图上游地址或密钥（IMAGE_UPSTREAM_URL / IMAGE_UPSTREAM_KEY）');
   }
+
+  let res = null;
+  const ref = referenceImage ? await resolveReferenceBlob(referenceImage, fetchImpl) : null;
+  if (ref && !base.endsWith('/images/generations')) {
+    const editEndpoint = base.endsWith('/images/edits') ? base : `${base}/images/edits`;
+    const form = new FormData();
+    form.append('image', ref.blob, ref.filename);
+    form.append('model', model);
+    form.append('prompt', prompt);
+    form.append('size', size);
+    form.append('n', String(n));
+    if (negativePrompt) form.append('negative_prompt', negativePrompt);
+    res = await fetchImpl(editEndpoint, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      body: form,
+    });
+    if (![404, 405, 501].includes(res.status)) {
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`上游改图失败 (${res.status}): ${errText.slice(0, 200)}`);
+      }
+      const data = await res.json();
+      const items = Array.isArray(data.data) ? data.data : [];
+      if (!items.length) throw new Error('上游未返回任何图片');
+      return items;
+    }
+  }
+
   const endpoint = base.endsWith('/images/generations') ? base : `${base}/images/generations`;
-  const res = await fetchImpl(endpoint, {
+  const bodyPayload = { model, prompt, size, quality, n };
+  if (negativePrompt) bodyPayload.negative_prompt = negativePrompt;
+  if (referenceImage) bodyPayload.image = referenceImage;
+
+  res = await fetchImpl(endpoint, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${apiKey}`,
     },
-    body: JSON.stringify({ model, prompt, size, quality, n }),
+    body: JSON.stringify(bodyPayload),
   });
 
   if (!res.ok) {
@@ -126,25 +220,61 @@ async function callUpstreamImageApi({ upstreamUrl, apiKey, model, prompt, size, 
   return items;
 }
 
-function persistImageItem(item, taskId, idx, generatedDir) {
+async function persistImageItemAsync(
+  item,
+  taskId,
+  idx,
+  generatedDir,
+  { saveToDisk = true, fetchImpl = fetch } = {},
+) {
+  let buf = null;
+  let mime = 'image/png';
   if (item.b64_json) {
-    const filename = `${taskId}_${idx}.png`;
-    const filePath = path.join(generatedDir, filename);
-    fs.writeFileSync(filePath, Buffer.from(item.b64_json, 'base64'));
+    buf = Buffer.from(item.b64_json, 'base64');
+  } else if (item.url) {
+    try {
+      const resp = await fetchImpl(item.url);
+      if (resp.ok) {
+        mime = (resp.headers.get('content-type') || 'image/png').split(';')[0];
+        buf = Buffer.from(await resp.arrayBuffer());
+      }
+    } catch {
+      /* fallback to external URL if fetch fails */
+    }
+    if (!buf) {
+      return {
+        url: item.url,
+        filename: null,
+        sizeBytes: 0,
+        revisedPrompt: item.revised_prompt || null,
+      };
+    }
+  } else {
+    return null;
+  }
+
+  const ext = mime.includes('jpeg') || mime.includes('jpg') ? 'jpg' : mime.includes('webp') ? 'webp' : 'png';
+  const filename = `${taskId}_${idx}.${ext}`;
+  if (!saveToDisk) {
+    const stagingDir = getStagingDir(generatedDir);
+    fs.writeFileSync(path.join(stagingDir, filename), buf);
     return {
-      url: `/billing/images/file/${filename}`,
+      url: `/billing/images/staging/${filename}`,
       filename,
+      staging: true,
+      sizeBytes: buf.length,
       revisedPrompt: item.revised_prompt || null,
     };
   }
-  if (item.url) {
-    return {
-      url: item.url,
-      filename: null,
-      revisedPrompt: item.revised_prompt || null,
-    };
-  }
-  return null;
+
+  const filePath = path.join(generatedDir, filename);
+  fs.writeFileSync(filePath, buf);
+  return {
+    url: `/billing/images/file/${filename}`,
+    filename,
+    sizeBytes: buf.length,
+    revisedPrompt: item.revised_prompt || null,
+  };
 }
 
 function resolveImageUpstream({ model, channels = [], settings = {}, env = process.env }) {
@@ -163,14 +293,41 @@ function resolveImageUpstream({ model, channels = [], settings = {}, env = proce
   };
 }
 
-async function startImageGeneration(store, { userId, prompt, modelId, size = '1024x1024', quality = 'standard', n = 1, style = '', referenceImage = '' }) {
+async function startImageGeneration(
+  store,
+  {
+    userId,
+    prompt,
+    negativePrompt = '',
+    modelId,
+    size = '1024x1024',
+    quality = 'standard',
+    n = 1,
+    style = '',
+    referenceImage = '',
+    storagePreference = 'auto',
+  },
+) {
   const settings = typeof store.getSettings === 'function' ? await store.getSettings() : {};
   const cleanPrompt = validatePromptSafety(prompt, settings.blockedTerms);
-  const [activeModels, activeChannels, userGroup] = await Promise.all([
+  const cleanNegative = String(negativePrompt || '').trim().slice(0, 1000);
+  const [activeModels, activeChannels, userGroup, activeCount, storageUsage] = await Promise.all([
     typeof store.listImageModels === 'function' ? store.listImageModels({ activeOnly: true }) : IMAGE_MODELS,
     typeof store.listChannels === 'function' ? store.listChannels({ activeOnly: true }) : [],
-    typeof store.getUserGroup === 'function' ? store.getUserGroup(userId) : { discount: 1.0 },
+    typeof store.getUserGroup === 'function'
+      ? store.getUserGroup(userId)
+      : { discount: 1.0, maxConcurrency: 3, storageQuotaMb: 50 },
+    typeof store.countActiveImageTasks === 'function' ? store.countActiveImageTasks(userId) : 0,
+    typeof store.getUserStorageUsageBytes === 'function'
+      ? store.getUserStorageUsageBytes(userId)
+      : { usedBytes: 0, cloudCount: 0 },
   ]);
+  const maxConc = Math.max(1, Number(userGroup?.maxConcurrency || 3));
+  if (activeCount >= maxConc) {
+    throw new BillingError('CONCURRENCY_LIMIT', `当前并发任务已达上限 (${maxConc})，请等待完成后重试`, 429);
+  }
+  const quotaBytes = Math.max(0, Number(userGroup?.storageQuotaMb ?? 50)) * 1024 * 1024;
+  const saveToDisk = storagePreference !== 'local' && Number(storageUsage?.usedBytes || 0) < quotaBytes;
   const models = activeModels.length ? activeModels : IMAGE_MODELS;
   const { model, totalCredits, count } = calculateImageCost({
     modelId,
@@ -189,18 +346,21 @@ async function startImageGeneration(store, { userId, prompt, modelId, size = '10
     reason: `生图 ${modelId} ×${count} (${size})`,
   });
 
-  const refHint = referenceImage ? `, reference image: ${String(referenceImage).slice(0, 300)}` : '';
-  const fullPrompt = `${style ? `${cleanPrompt}, ${style}` : cleanPrompt}${refHint}`;
+  const fullPrompt = style ? `${cleanPrompt}, ${style}` : cleanPrompt;
   const taskDoc = {
     taskId,
     userId,
     prompt: cleanPrompt,
+    negativePrompt: cleanNegative,
     style,
+    hasReferenceImage: Boolean(referenceImage),
     modelId,
     size,
     quality,
     count,
     creditsCost: totalCredits,
+    storageMode: saveToDisk ? 'cloud' : 'local',
+    totalBytes: 0,
     status: 'processing',
     images: [],
     error: null,
@@ -224,22 +384,34 @@ async function startImageGeneration(store, { userId, prompt, modelId, size = '10
         apiKey,
         model: model.upstreamModel || modelId,
         prompt: fullPrompt,
+        negativePrompt: cleanNegative,
         size,
         quality,
         n: count,
+        referenceImage,
       });
 
-      const images = items
-        .map((item, idx) => persistImageItem(item, taskId, idx, generatedDir))
-        .filter(Boolean);
+      const images = (
+        await Promise.all(
+          items.map((item, idx) =>
+            persistImageItemAsync(item, taskId, idx, generatedDir, { saveToDisk }),
+          ),
+        )
+      ).filter(Boolean);
 
       if (!images.length) {
         throw new Error('上游返回的图片格式无效');
       }
 
+      const totalBytes = saveToDisk
+        ? images.reduce((sum, img) => sum + Number(img.sizeBytes || 0), 0)
+        : 0;
+
       await settleHold(store, { taskId, actualAmount: totalCredits });
       await store.updateImageTask(taskId, {
         status: 'completed',
+        storageMode: saveToDisk ? 'cloud' : 'local',
+        totalBytes,
         images,
         updatedAt: new Date(),
       });
@@ -256,6 +428,22 @@ async function startImageGeneration(store, { userId, prompt, modelId, size = '10
   return taskDoc;
 }
 
+async function recoverStaleImageTasks(store) {
+  if (typeof store.listAllImageTasks !== 'function') return 0;
+  const stale = await store.listAllImageTasks({ limit: 200, status: 'processing' });
+  let recovered = 0;
+  for (const task of stale) {
+    await refundHold(store, { taskId: task.taskId, reason: '服务重启，预扣积分已自动退回' }).catch(() => {});
+    await store.updateImageTask(task.taskId, {
+      status: 'failed',
+      error: '服务重启，预扣积分已自动退回',
+      updatedAt: new Date(),
+    });
+    recovered += 1;
+  }
+  return recovered;
+}
+
 module.exports = {
   IMAGE_MODELS,
   SIZE_MULTIPLIER,
@@ -263,6 +451,11 @@ module.exports = {
   validatePromptSafety,
   calculateImageCost,
   resolveImageUpstream,
+  callUpstreamImageApi,
+  persistImageItemAsync,
   startImageGeneration,
+  recoverStaleImageTasks,
   getGeneratedDir,
+  getStagingDir,
+  cleanupExpiredStagingFiles,
 };

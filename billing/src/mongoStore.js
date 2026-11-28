@@ -25,6 +25,10 @@ class MongoStore {
     this.modelPricing = db.collection('billing_model_pricing');
     this.checkins = db.collection('billing_checkins');
     this.referrals = db.collection('billing_referrals');
+    this.coupons = db.collection('billing_coupons');
+    this.conversations = db.collection('conversations');
+    this.messages = db.collection('messages');
+    this.deletedConversations = db.collection('billing_deleted_conversations');
   }
 
   async ensureIndexes() {
@@ -45,6 +49,10 @@ class MongoStore {
       this.checkins.createIndex({ userId: 1, dateKey: 1 }, { unique: true }),
       this.referrals.createIndex({ userId: 1 }, { unique: true }),
       this.referrals.createIndex({ inviteCode: 1 }, { unique: true }),
+      this.coupons.createIndex({ code: 1 }, { unique: true }),
+      this.deletedConversations.createIndex({ conversationId: 1 }, { unique: true }),
+      this.deletedConversations.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+      this.deletedConversations.createIndex({ user: 1, deletedAt: -1 }),
     ]);
   }
 
@@ -111,9 +119,14 @@ class MongoStore {
   }
 
   async claimRedeemCode(code, userId) {
+    const now = new Date();
     return this.codes.findOneAndUpdate(
-      { code, status: 'unused' },
-      { $set: { status: 'used', usedBy: userId, usedAt: new Date() } },
+      {
+        code,
+        status: 'unused',
+        $or: [{ expiresAt: null }, { expiresAt: { $exists: false } }, { expiresAt: { $gt: now } }],
+      },
+      { $set: { status: 'used', usedBy: userId, usedAt: now } },
       { returnDocument: 'after' },
     );
   }
@@ -131,6 +144,10 @@ class MongoStore {
 
   async findOrder(orderId) {
     return this.orders.findOne({ orderId });
+  }
+
+  async findUserOrder(orderId, userId) {
+    return this.orders.findOne({ orderId, userId });
   }
 
   async markOrderPaid(orderId, externalTxId) {
@@ -227,8 +244,16 @@ class MongoStore {
       {
         $set: {
           name: plan.name,
+          type: plan.type === 'subscription' ? 'subscription' : 'credits',
           priceCny: Number(plan.priceCny),
+          originalPriceCny: plan.originalPriceCny ? Number(plan.originalPriceCny) : null,
           credits: Number(plan.credits),
+          grantGroup: String(plan.grantGroup || '').trim(),
+          durationDays: Math.max(0, Number(plan.durationDays || 0)),
+          badge: String(plan.badge || '').trim(),
+          features: Array.isArray(plan.features)
+            ? plan.features.map((s) => String(s).trim()).filter(Boolean)
+            : [],
           description: plan.description || '',
           enabled: plan.enabled !== false,
           sortOrder: Number(plan.sortOrder ?? 10),
@@ -257,50 +282,252 @@ class MongoStore {
     );
   }
 
-  async listRedeemCodes(limit = 100, status = '') {
-    const filter = status ? { status } : {};
-    return this.codes.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
+  async listRedeemCodes({ limit = 30, skip = 0, status = '', batch = '', query = '' } = {}) {
+    const clauses = [];
+    if (status) clauses.push({ status });
+    if (batch) clauses.push({ batch });
+    if (query) {
+      clauses.push({
+        $or: [
+          { code: { $regex: query, $options: 'i' } },
+          { batch: { $regex: query, $options: 'i' } },
+          { usedBy: { $regex: query, $options: 'i' } },
+        ],
+      });
+    }
+    const filter = clauses.length ? { $and: clauses } : {};
+    const [codes, total, batches] = await Promise.all([
+      this.codes.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+      this.codes.countDocuments(filter),
+      this.codes.distinct('batch', { batch: { $nin: ['', null] } }),
+    ]);
+    return { codes, total, batches };
   }
 
   async deleteRedeemCode(code) {
     return this.codes.findOneAndDelete({ code, status: 'unused' });
   }
 
-  async listRecentOrders(limit = 100, status = '') {
-    const filter = status ? { status } : {};
-    return this.orders.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
+  async listRecentOrders({ limit = 30, skip = 0, status = '', query = '' } = {}) {
+    const clauses = [];
+    if (status) clauses.push({ status });
+    if (query) {
+      const matchedUsers = this.users
+        ? await this.users
+            .find(
+              {
+                $or: [
+                  { email: { $regex: query, $options: 'i' } },
+                  { name: { $regex: query, $options: 'i' } },
+                ],
+              },
+              { projection: { _id: 1 } },
+            )
+            .limit(50)
+            .toArray()
+        : [];
+      const matchedIds = matchedUsers.map((u) => String(u._id));
+      const orList = [
+        { orderId: { $regex: query, $options: 'i' } },
+        { userId: { $regex: query, $options: 'i' } },
+        { planId: { $regex: query, $options: 'i' } },
+      ];
+      if (matchedIds.length > 0) {
+        orList.push({ userId: { $in: matchedIds } });
+      }
+      clauses.push({ $or: orList });
+    }
+    const filter = clauses.length ? { $and: clauses } : {};
+    const [orders, total] = await Promise.all([
+      this.orders.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+      this.orders.countDocuments(filter),
+    ]);
+    const validUserIds = [
+      ...new Set(orders.map((o) => String(o.userId || '')).filter((id) => ObjectId.isValid(id))),
+    ].map((id) => new ObjectId(id));
+    let userMap = new Map();
+    if (validUserIds.length > 0 && this.users) {
+      const userDocs = await this.users
+        .find({ _id: { $in: validUserIds } }, { projection: { email: 1, name: 1, username: 1 } })
+        .toArray();
+      userMap = new Map(userDocs.map((u) => [String(u._id), u]));
+    }
+    const enriched = orders.map((o) => {
+      const u = userMap.get(String(o.userId || ''));
+      return {
+        ...o,
+        userEmail: u?.email || '',
+        userName: u?.name || u?.username || '',
+      };
+    });
+    return { orders: enriched, total };
+  }
+
+  async cancelOrder(orderId) {
+    return this.orders.findOneAndUpdate(
+      { orderId, status: 'pending' },
+      { $set: { status: 'cancelled', cancelledAt: new Date() } },
+      { returnDocument: 'after' },
+    );
   }
 
   async listUserOrders(userId, limit = 30) {
     return this.orders.find({ userId }).sort({ createdAt: -1 }).limit(limit).toArray();
   }
 
-  async listAllLedger({ limit = 100, skip = 0, type = '', userId = '', query = '' } = {}) {
-    const filter = {};
-    if (type) filter.type = type;
-    if (userId) filter.userId = userId;
+  async listAllLedger({ limit = 30, skip = 0, type = '', userId = '', query = '', source = 'all' } = {}) {
+    const enrichUserMap = async (ids) => {
+      const validIds = [...new Set(ids.map((id) => String(id || '')).filter((id) => ObjectId.isValid(id)))].map(
+        (id) => new ObjectId(id),
+      );
+      if (!validIds.length || !this.users) return new Map();
+      const userDocs = await this.users
+        .find({ _id: { $in: validIds } }, { projection: { email: 1, name: 1, username: 1, group: 1 } })
+        .toArray();
+      return new Map(userDocs.map((u) => [String(u._id), u]));
+    };
+
+    const effectiveSource = type === 'chat' ? 'chat' : source;
+
+    if (effectiveSource === 'billing') {
+      const filter = {};
+      if (type) filter.type = type;
+      if (userId) filter.userId = userId;
+      if (query) {
+        filter.$or = [
+          { userId: { $regex: query, $options: 'i' } },
+          { note: { $regex: query, $options: 'i' } },
+          { refId: { $regex: query, $options: 'i' } },
+        ];
+      }
+      const [logs, total] = await Promise.all([
+        this.ledger.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+        this.ledger.countDocuments(filter),
+      ]);
+      const userMap = await enrichUserMap(logs.map((l) => l.userId));
+      const enrichedLogs = logs.map((l) => {
+        const u = userMap.get(String(l.userId || ''));
+        return {
+          ...l,
+          source: 'billing',
+          userEmail: u?.email || '',
+          userName: u?.name || u?.username || '',
+          userGroup: u?.group || '',
+        };
+      });
+      return { logs: enrichedLogs, total };
+    }
+
+    if (effectiveSource === 'chat') {
+      const filter = { tokenValue: { $ne: 0 } };
+      if (userId) Object.assign(filter, toUserFilter(userId));
+      if (query) {
+        filter.$or = [
+          { model: { $regex: query, $options: 'i' } },
+          { conversationId: { $regex: query, $options: 'i' } },
+          { context: { $regex: query, $options: 'i' } },
+        ];
+      }
+      const [txs, total] = await Promise.all([
+        this.transactions.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+        this.transactions.countDocuments(filter),
+      ]);
+      const userMap = await enrichUserMap(txs.map((t) => t.user));
+      const logs = txs.map((tx) => {
+        const uid = String(tx.user || '');
+        const u = userMap.get(uid);
+        const tokens = Math.abs(Number(tx.rawAmount || 0));
+        const isPrompt = tx.tokenType === 'prompt';
+        const isCompletion = tx.tokenType === 'completion';
+        const phase = isPrompt ? '输入' : isCompletion ? '输出' : tx.context || '系统';
+        const note = [tx.model || '对话', phase, tokens > 0 && (isPrompt || isCompletion) ? `${tokens} tokens` : '']
+          .filter(Boolean)
+          .join(' · ');
+        return {
+          source: 'chat',
+          type: tx.tokenType === 'credits' ? 'grant' : 'chat',
+          userId: uid,
+          userEmail: u?.email || '',
+          userName: u?.name || u?.username || '',
+          userGroup: u?.group || '',
+          model: tx.model || null,
+          tokens: isPrompt || isCompletion ? tokens : null,
+          delta: Math.round(Number(tx.tokenValue || 0)),
+          balanceAfter: null,
+          note,
+          refId: tx.conversationId || '',
+          createdAt: tx.createdAt,
+        };
+      });
+      return { logs, total };
+    }
+
+    // Combined ('all')
+    const fetchCap = Math.min(500, skip + limit + 50);
+    const billingFilter = {};
+    if (type) billingFilter.type = type;
+    if (userId) billingFilter.userId = userId;
     if (query) {
-      filter.$or = [
+      billingFilter.$or = [
         { userId: { $regex: query, $options: 'i' } },
         { note: { $regex: query, $options: 'i' } },
         { refId: { $regex: query, $options: 'i' } },
       ];
     }
-    const [logs, total] = await Promise.all([
-      this.ledger.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
-      this.ledger.countDocuments(filter),
-    ]);
-    const validUserIds = [
-      ...new Set(logs.map((l) => String(l.userId || '')).filter((id) => ObjectId.isValid(id))),
-    ].map((id) => new ObjectId(id));
-    let userMap = new Map();
-    if (validUserIds.length > 0 && this.users) {
-      const userDocs = await this.users
-        .find({ _id: { $in: validUserIds } }, { projection: { email: 1, name: 1, username: 1, group: 1 } })
-        .toArray();
-      userMap = new Map(userDocs.map((u) => [String(u._id), u]));
+
+    const includeChat = !type || type === 'grant';
+    const chatFilter = { tokenValue: { $ne: 0 } };
+    if (type === 'grant') chatFilter.tokenType = 'credits';
+    if (userId) Object.assign(chatFilter, toUserFilter(userId));
+    if (query) {
+      chatFilter.$or = [
+        { model: { $regex: query, $options: 'i' } },
+        { conversationId: { $regex: query, $options: 'i' } },
+        { context: { $regex: query, $options: 'i' } },
+      ];
     }
-    const enrichedLogs = logs.map((l) => {
+
+    const [billingDocs, billingTotal, chatDocs, chatTotal] = await Promise.all([
+      this.ledger.find(billingFilter).sort({ createdAt: -1 }).limit(fetchCap).toArray(),
+      this.ledger.countDocuments(billingFilter),
+      includeChat ? this.transactions.find(chatFilter).sort({ createdAt: -1 }).limit(fetchCap).toArray() : Promise.resolve([]),
+      includeChat ? this.transactions.countDocuments(chatFilter) : Promise.resolve(0),
+    ]);
+
+    const normalizedBilling = billingDocs.map((l) => ({
+      ...l,
+      source: 'billing',
+      model: null,
+      tokens: null,
+    }));
+    const normalizedChat = chatDocs.map((tx) => {
+      const tokens = Math.abs(Number(tx.rawAmount || 0));
+      const isPrompt = tx.tokenType === 'prompt';
+      const isCompletion = tx.tokenType === 'completion';
+      const phase = isPrompt ? '输入' : isCompletion ? '输出' : tx.context || '系统';
+      const note = [tx.model || '对话', phase, tokens > 0 && (isPrompt || isCompletion) ? `${tokens} tokens` : '']
+        .filter(Boolean)
+        .join(' · ');
+      return {
+        source: 'chat',
+        type: tx.tokenType === 'credits' ? 'grant' : 'chat',
+        userId: String(tx.user || ''),
+        model: tx.model || null,
+        tokens: isPrompt || isCompletion ? tokens : null,
+        delta: Math.round(Number(tx.tokenValue || 0)),
+        balanceAfter: null,
+        note,
+        refId: tx.conversationId || '',
+        createdAt: tx.createdAt,
+      };
+    });
+
+    const merged = [...normalizedBilling, ...normalizedChat].sort(
+      (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime(),
+    );
+    const paged = merged.slice(skip, skip + limit);
+    const userMap = await enrichUserMap(paged.map((l) => l.userId));
+    const logs = paged.map((l) => {
       const u = userMap.get(String(l.userId || ''));
       return {
         ...l,
@@ -309,7 +536,7 @@ class MongoStore {
         userGroup: u?.group || '',
       };
     });
-    return { logs: enrichedLogs, total };
+    return { logs, total: billingTotal + chatTotal };
   }
 
   async listAllImageTasks({ limit = 60, status = '' } = {}) {
@@ -317,30 +544,55 @@ class MongoStore {
     return this.imageTasks.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
   }
 
-  async listUsers({ search = '', limit = 50, skip = 0 } = {}) {
-    const filter = search
-      ? {
-          $or: [
-            { email: { $regex: search, $options: 'i' } },
-            { name: { $regex: search, $options: 'i' } },
-            { username: { $regex: search, $options: 'i' } },
-          ],
-        }
-      : {};
-    const [users, total] = await Promise.all([
-      this.users
+  async listUsers({ search = '', group = '', status = '', sort = 'createdAt', limit = 30, skip = 0 } = {}) {
+    const clauses = [];
+    if (search) {
+      clauses.push({
+        $or: [
+          { email: { $regex: search, $options: 'i' } },
+          { name: { $regex: search, $options: 'i' } },
+          { username: { $regex: search, $options: 'i' } },
+        ],
+      });
+    }
+    if (group) {
+      if (group === 'default') {
+        clauses.push({ $or: [{ group: 'default' }, { group: null }, { group: '' }, { group: { $exists: false } }] });
+      } else {
+        clauses.push({ group });
+      }
+    }
+    if (status === 'disabled') {
+      clauses.push({ disabled: true });
+    } else if (status === 'active') {
+      clauses.push({ disabled: { $ne: true } });
+    }
+    const filter = clauses.length ? { $and: clauses } : {};
+    const total = await this.users.countDocuments(filter);
+
+    let users;
+    let balMap;
+    if (sort === 'credits') {
+      const allMatched = await this.users
+        .find(filter, { projection: { password: 0, totpSecret: 0 } })
+        .toArray();
+      const allIds = allMatched.map((u) => u._id);
+      const balDocs = allIds.length ? await this.balances.find({ user: { $in: allIds } }).toArray() : [];
+      balMap = new Map(balDocs.map((b) => [String(b.user), b.tokenCredits || 0]));
+      allMatched.sort((a, b) => (balMap.get(String(b._id)) ?? 0) - (balMap.get(String(a._id)) ?? 0));
+      users = allMatched.slice(skip, skip + limit);
+    } else {
+      users = await this.users
         .find(filter, { projection: { password: 0, totpSecret: 0 } })
         .sort({ createdAt: -1 })
         .skip(skip)
         .limit(limit)
-        .toArray(),
-      this.users.countDocuments(filter),
-    ]);
-    const ids = users.map((u) => u._id);
-    const balDocs = ids.length
-      ? await this.balances.find({ user: { $in: ids } }).toArray()
-      : [];
-    const balMap = new Map(balDocs.map((b) => [String(b.user), b.tokenCredits || 0]));
+        .toArray();
+      const ids = users.map((u) => u._id);
+      const balDocs = ids.length ? await this.balances.find({ user: { $in: ids } }).toArray() : [];
+      balMap = new Map(balDocs.map((b) => [String(b.user), b.tokenCredits || 0]));
+    }
+
     return {
       total,
       users: users.map((u) => ({
@@ -349,11 +601,46 @@ class MongoStore {
         name: u.name || u.username || '',
         role: u.role || 'USER',
         group: u.group || 'default',
+        groupExpiresAt: u.groupExpiresAt || null,
         disabled: Boolean(u.disabled),
         tokenCredits: balMap.get(String(u._id)) ?? 0,
         createdAt: u.createdAt,
       })),
     };
+  }
+
+  async isUserDisabled(userId) {
+    if (!ObjectId.isValid(userId)) return false;
+    const user = await this.users.findOne(
+      { _id: new ObjectId(userId) },
+      { projection: { disabled: 1 } },
+    );
+    return Boolean(user && user.disabled);
+  }
+
+  async setUserGroupWithExpiry(userId, groupId, durationDays = 0) {
+    if (!ObjectId.isValid(userId)) return null;
+    const oid = new ObjectId(userId);
+    const existing = await this.users.findOne(
+      { _id: oid },
+      { projection: { group: 1, groupExpiresAt: 1 } },
+    );
+    if (!existing) return null;
+    let groupExpiresAt = null;
+    const days = Number(durationDays || 0);
+    if (days > 0) {
+      const now = new Date();
+      const base =
+        existing.group === groupId && existing.groupExpiresAt && new Date(existing.groupExpiresAt) > now
+          ? new Date(existing.groupExpiresAt)
+          : now;
+      groupExpiresAt = new Date(base.getTime() + days * 86400000);
+    }
+    return this.users.findOneAndUpdate(
+      { _id: oid },
+      { $set: { group: groupId, groupExpiresAt } },
+      { returnDocument: 'after', projection: { password: 0 } },
+    );
   }
 
   async updateUserFlags(userId, patch) {
@@ -413,6 +700,20 @@ class MongoStore {
     );
   }
 
+  async incrementChannelStats(channelId, { ok = true } = {}) {
+    return this.channels.updateOne(
+      { id: channelId },
+      {
+        $inc: { requestCount: 1, errorCount: ok ? 0 : 1 },
+        $set: { lastUsedAt: new Date() },
+      },
+    );
+  }
+
+  async countActiveImageTasks(userId) {
+    return this.imageTasks.countDocuments({ userId, status: 'processing' });
+  }
+
   async deleteChannel(id) {
     return this.channels.findOneAndDelete({ id });
   }
@@ -437,6 +738,7 @@ class MongoStore {
           discount: Number(g.discount ?? 1),
           dailyFreeCredits: Number(g.dailyFreeCredits ?? 0),
           maxConcurrency: Number(g.maxConcurrency ?? 3),
+          storageQuotaMb: Math.max(0, Number(g.storageQuotaMb ?? 50)),
           updatedAt: new Date(),
         },
         $setOnInsert: { id: g.id, createdAt: new Date() },
@@ -458,6 +760,8 @@ class MongoStore {
           inputMultiplier: Number(p.inputMultiplier ?? 1),
           outputMultiplier: Number(p.outputMultiplier ?? 1),
           fixedCredits: Number(p.fixedCredits ?? 0),
+          costPer1kInput: Number(p.costPer1kInput ?? 0),
+          costPer1kOutput: Number(p.costPer1kOutput ?? 0),
           enabled: p.enabled !== false,
           updatedAt: new Date(),
         },
@@ -472,13 +776,29 @@ class MongoStore {
   }
 
   async getUserGroup(userId) {
+    const fallback = {
+      id: 'default',
+      name: '普通用户',
+      discount: 1.0,
+      dailyFreeCredits: 0,
+      maxConcurrency: 3,
+      storageQuotaMb: 50,
+    };
     if (!ObjectId.isValid(userId)) {
-      return { id: 'default', name: '普通用户', discount: 1.0, dailyFreeCredits: 0 };
+      return fallback;
     }
-    const user = await this.users.findOne({ _id: new ObjectId(userId) }, { projection: { group: 1 } });
-    const groupId = user?.group || 'default';
+    const oid = new ObjectId(userId);
+    const user = await this.users.findOne({ _id: oid }, { projection: { group: 1, groupExpiresAt: 1 } });
+    let groupId = user?.group || 'default';
+    let expiresAt = user?.groupExpiresAt || null;
+    if (groupId !== 'default' && expiresAt && new Date(expiresAt) < new Date()) {
+      await this.users.updateOne({ _id: oid }, { $set: { group: 'default', groupExpiresAt: null } });
+      groupId = 'default';
+      expiresAt = null;
+    }
     const group = await this.groups.findOne({ id: groupId });
-    return group || { id: 'default', name: '普通用户', discount: 1.0, dailyFreeCredits: 0 };
+    const resolved = group || (await this.groups.findOne({ id: 'default' })) || fallback;
+    return { ...resolved, expiresAt };
   }
 
   async tryDailyCheckin(userId, dateKey, credits) {
@@ -521,49 +841,374 @@ class MongoStore {
     return { inviterId: inviter.userId, bonusCredits };
   }
 
-  async getDashboardStats() {
+  async addReferralEarnings(inviterId, credits) {
+    if (!inviterId || credits <= 0) return;
+    await this.referrals.updateOne(
+      { userId: inviterId },
+      { $inc: { earnedCredits: credits } },
+    );
+  }
+
+  // --- Coupons ---
+  async listCoupons() {
+    return this.coupons.find({}).sort({ createdAt: -1 }).toArray();
+  }
+
+  async upsertCoupon(c) {
     const now = new Date();
-    const sevenDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6);
+    const code = String(c.code || '').trim().toUpperCase();
+    return this.coupons.findOneAndUpdate(
+      { code },
+      {
+        $set: {
+          code,
+          discountType: c.discountType === 'fixed' ? 'fixed' : 'percent',
+          discountValue: Number(c.discountValue ?? 0),
+          minAmountCny: Math.max(0, Number(c.minAmountCny ?? 0)),
+          maxUses: Math.max(0, Number(c.maxUses ?? 0)),
+          expiresAt: c.expiresAt ? new Date(c.expiresAt) : null,
+          enabled: c.enabled !== false,
+          note: String(c.note || '').trim(),
+          updatedAt: now,
+        },
+        $setOnInsert: { usedCount: 0, createdAt: now },
+      },
+      { upsert: true, returnDocument: 'after' },
+    );
+  }
+
+  async deleteCoupon(code) {
+    return this.coupons.findOneAndDelete({ code: String(code || '').trim().toUpperCase() });
+  }
+
+  async findValidCoupon(code, amountCny) {
+    const norm = String(code || '').trim().toUpperCase();
+    if (!norm) return null;
+    const c = await this.coupons.findOne({ code: norm });
+    if (!c || c.enabled === false) return null;
+    if (c.expiresAt && new Date(c.expiresAt) <= new Date()) return null;
+    if (c.maxUses > 0 && (c.usedCount || 0) >= c.maxUses) return null;
+    if (Number(amountCny) < Number(c.minAmountCny || 0)) return null;
+    return c;
+  }
+
+  async incrementCouponUse(code) {
+    const norm = String(code || '').trim().toUpperCase();
+    return this.coupons.findOneAndUpdate(
+      {
+        code: norm,
+        enabled: { $ne: false },
+        $or: [
+          { maxUses: 0 },
+          { maxUses: { $exists: false } },
+          { $expr: { $lt: [{ $ifNull: ['$usedCount', 0] }, '$maxUses'] } },
+        ],
+      },
+      { $inc: { usedCount: 1 } },
+      { returnDocument: 'after' },
+    );
+  }
+
+  async getUserStorageUsageBytes(userId) {
+    const agg = await this.imageTasks
+      .aggregate([
+        { $match: { userId, status: 'completed', storageMode: { $ne: 'local' } } },
+        { $group: { _id: null, usedBytes: { $sum: { $ifNull: ['$totalBytes', 0] } }, cloudCount: { $sum: 1 } } },
+      ])
+      .toArray();
+    return {
+      usedBytes: Number(agg[0]?.usedBytes || 0),
+      cloudCount: Number(agg[0]?.cloudCount || 0),
+    };
+  }
+
+  async listAdminConversations({ search = '', userId = '', scope = 'all', limit = 25, skip = 0 } = {}) {
+    const clauses = [];
+    if (userId) clauses.push({ user: userId });
+    if (search) {
+      const matchedUsers = this.users
+        ? await this.users
+            .find(
+              {
+                $or: [
+                  { email: { $regex: search, $options: 'i' } },
+                  { name: { $regex: search, $options: 'i' } },
+                ],
+              },
+              { projection: { _id: 1 } },
+            )
+            .limit(50)
+            .toArray()
+        : [];
+      const matchedIds = matchedUsers.map((u) => String(u._id));
+      const orList = [
+        { title: { $regex: search, $options: 'i' } },
+        { model: { $regex: search, $options: 'i' } },
+        { conversationId: { $regex: search, $options: 'i' } },
+      ];
+      if (matchedIds.length > 0) orList.push({ user: { $in: matchedIds } });
+      clauses.push({ $or: orList });
+    }
+    const filter = clauses.length ? { $and: clauses } : {};
+    const fetchCap = Math.min(500, skip + limit + 50);
+
+    const [activeDocs, activeTotal, deletedDocs, deletedTotal] = await Promise.all([
+      scope === 'deleted'
+        ? Promise.resolve([])
+        : this.conversations
+            .find(filter)
+            .sort({ updatedAt: -1 })
+            .skip(scope === 'active' ? skip : 0)
+            .limit(scope === 'active' ? limit : fetchCap)
+            .toArray(),
+      scope === 'deleted' ? Promise.resolve(0) : this.conversations.countDocuments(filter),
+      scope === 'active'
+        ? Promise.resolve([])
+        : this.deletedConversations
+            .find(filter, { projection: { messages: 0 } })
+            .sort({ deletedAt: -1 })
+            .skip(scope === 'deleted' ? skip : 0)
+            .limit(scope === 'deleted' ? limit : fetchCap)
+            .toArray(),
+      scope === 'active' ? Promise.resolve(0) : this.deletedConversations.countDocuments(filter),
+    ]);
+
+    let pageDocs;
+    let total;
+    if (scope === 'active') {
+      pageDocs = activeDocs;
+      total = activeTotal;
+    } else if (scope === 'deleted') {
+      pageDocs = deletedDocs;
+      total = deletedTotal;
+    } else {
+      const merged = [...activeDocs, ...deletedDocs].sort(
+        (a, b) =>
+          new Date(b.deletedAt || b.updatedAt || b.createdAt || 0).getTime() -
+          new Date(a.deletedAt || a.updatedAt || a.createdAt || 0).getTime(),
+      );
+      pageDocs = merged.slice(skip, skip + limit);
+      total = activeTotal + deletedTotal;
+    }
+
+    const validUserIds = [
+      ...new Set(pageDocs.map((c) => String(c.user || '')).filter((id) => ObjectId.isValid(id))),
+    ].map((id) => new ObjectId(id));
+    let userMap = new Map();
+    if (validUserIds.length > 0 && this.users) {
+      const userDocs = await this.users
+        .find({ _id: { $in: validUserIds } }, { projection: { email: 1, name: 1, username: 1 } })
+        .toArray();
+      userMap = new Map(userDocs.map((u) => [String(u._id), u]));
+    }
+
+    return {
+      total,
+      conversations: pageDocs.map((c) => {
+        const u = userMap.get(String(c.user || ''));
+        return {
+          conversationId: c.conversationId,
+          title: c.title || '新对话',
+          userId: String(c.user || ''),
+          userEmail: u?.email || '',
+          userName: u?.name || u?.username || '',
+          model: c.model || '',
+          endpoint: c.endpoint || '',
+          messageCount:
+            typeof c.messageCount === 'number'
+              ? c.messageCount
+              : Array.isArray(c.messages)
+                ? c.messages.length
+                : 0,
+          deletedByUser: Boolean(c.deletedByUser),
+          deletedAt: c.deletedAt || null,
+          expiresAt: c.expiresAt || null,
+          createdAt: c.createdAt,
+          updatedAt: c.updatedAt,
+        };
+      }),
+    };
+  }
+
+  async getConversationMessages(conversationId, userId = null) {
+    const filter = userId ? { conversationId, user: userId } : { conversationId };
+    const activeMsgs = await this.messages
+      .find(filter, {
+        projection: {
+          messageId: 1,
+          conversationId: 1,
+          sender: 1,
+          text: 1,
+          isCreatedByUser: 1,
+          model: 1,
+          endpoint: 1,
+          tokenCount: 1,
+          createdAt: 1,
+        },
+      })
+      .sort({ createdAt: 1 })
+      .limit(500)
+      .toArray();
+    if (activeMsgs.length > 0 || userId) {
+      return activeMsgs;
+    }
+    const deletedDoc = await this.deletedConversations.findOne({ conversationId });
+    return Array.isArray(deletedDoc?.messages) ? deletedDoc.messages : [];
+  }
+
+  async deleteAdminConversation(conversationId) {
+    const [res, delRes] = await Promise.all([
+      this.conversations.findOneAndDelete({ conversationId }),
+      this.deletedConversations.findOneAndDelete({ conversationId }),
+    ]);
+    await this.messages.deleteMany({ conversationId });
+    return res || delRes;
+  }
+
+  async exportUserConversations(userId, limit = 100) {
+    const convos = await this.conversations
+      .find({ user: userId })
+      .sort({ updatedAt: -1 })
+      .limit(limit)
+      .toArray();
+    if (!convos.length) return [];
+    const ids = convos.map((c) => c.conversationId);
+    const msgs = await this.messages
+      .find(
+        { conversationId: { $in: ids }, user: userId },
+        {
+          projection: {
+            messageId: 1,
+            conversationId: 1,
+            sender: 1,
+            text: 1,
+            isCreatedByUser: 1,
+            model: 1,
+            tokenCount: 1,
+            createdAt: 1,
+          },
+        },
+      )
+      .sort({ createdAt: 1 })
+      .toArray();
+    const byConvo = new Map();
+    for (const m of msgs) {
+      if (!byConvo.has(m.conversationId)) byConvo.set(m.conversationId, []);
+      byConvo.get(m.conversationId).push({
+        messageId: m.messageId,
+        sender: m.sender || '',
+        text: m.text || '',
+        isCreatedByUser: Boolean(m.isCreatedByUser),
+        model: m.model || null,
+        tokenCount: m.tokenCount ?? null,
+        createdAt: m.createdAt,
+      });
+    }
+    return convos.map((c) => ({
+      conversationId: c.conversationId,
+      title: c.title || '新对话',
+      model: c.model || '',
+      endpoint: c.endpoint || '',
+      updatedAt: c.updatedAt || c.createdAt,
+      messages: byConvo.get(c.conversationId) || [],
+    }));
+  }
+
+  async getDashboardStats({ days: requestedDays = 7 } = {}) {
+    const rangeDays = Math.min(Math.max(Number(requestedDays) || 7, 1), 90);
+    const now = new Date();
+    const rangeStart = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (rangeDays - 1));
     const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate());
 
     const [
       totalUsers,
+      newUsersDocs,
       totalImageTasks,
       completedImageTasks,
-      paidOrders,
+      failedImageTasks,
+      paidRevenueAgg,
+      payingUsersDistinct,
+      pendingOrdersCount,
+      rangePaidOrders,
       recentLedger,
       recentChatTx,
+      channels,
     ] = await Promise.all([
       this.users.countDocuments(),
+      this.users.find({ createdAt: { $gte: rangeStart } }, { projection: { createdAt: 1 } }).toArray(),
       this.imageTasks.countDocuments(),
       this.imageTasks.countDocuments({ status: 'completed' }),
-      this.orders.find({ status: 'paid' }).toArray(),
-      this.ledger.find({ createdAt: { $gte: sevenDaysAgo } }).toArray(),
-      this.transactions.find({ createdAt: { $gte: sevenDaysAgo } }).toArray(),
+      this.imageTasks.countDocuments({ status: 'failed' }),
+      this.orders
+        .aggregate([
+          { $match: { status: 'paid' } },
+          { $group: { _id: null, total: { $sum: '$amountCny' }, count: { $sum: 1 } } },
+        ])
+        .toArray(),
+      this.orders.distinct('userId', { status: 'paid' }),
+      this.orders.countDocuments({ status: 'pending' }),
+      this.orders.find({ status: 'paid', createdAt: { $gte: rangeStart } }).toArray(),
+      this.ledger.find({ createdAt: { $gte: rangeStart } }).toArray(),
+      this.transactions.find({ createdAt: { $gte: rangeStart } }).toArray(),
+      this.channels.find({}, { projection: { enabled: 1, lastTestOk: 1 } }).toArray(),
     ]);
 
-    const totalRevenueCny = paidOrders.reduce((sum, o) => sum + Number(o.amountCny || 0), 0);
+    const totalRevenueCny = Number(paidRevenueAgg[0]?.total || 0);
+    const paidOrdersCount = Number(paidRevenueAgg[0]?.count || 0);
+    const payingUsersCount = payingUsersDistinct.length;
+    const conversionRate = totalUsers > 0 ? Math.round((payingUsersCount / totalUsers) * 1000) / 10 : 0;
+    const arpu = payingUsersCount > 0 ? Math.round((totalRevenueCny / payingUsersCount) * 100) / 100 : 0;
 
-    // Build 7-day daily buckets
     const days = [];
     const dayMap = new Map();
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
-      const key = `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const entry = { date: key, chatSpent: 0, imageSpent: 0, credited: 0 };
-      days.push(entry);
-      dayMap.set(key, entry);
-    }
-
-    const toKey = (dt) => {
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const toIsoKey = (dt) => {
       const d = new Date(dt);
-      return `${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
     };
 
+    for (let i = rangeDays - 1; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i);
+      const isoDate = toIsoKey(d);
+      const date = `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const entry = {
+        date,
+        isoDate,
+        revenueCny: 0,
+        newUsers: 0,
+        chatSpent: 0,
+        imageSpent: 0,
+        credited: 0,
+      };
+      days.push(entry);
+      dayMap.set(isoDate, entry);
+    }
+
+    for (const u of newUsersDocs) {
+      const b = dayMap.get(toIsoKey(u.createdAt));
+      if (b) b.newUsers += 1;
+    }
+
+    let rangeRevenueCny = 0;
+    let todayRevenueCny = 0;
+    for (const o of rangePaidOrders) {
+      const amt = Number(o.amountCny || 0);
+      rangeRevenueCny += amt;
+      const dt = o.paidAt || o.createdAt;
+      if (dt && new Date(dt) >= startOfDay) todayRevenueCny += amt;
+      const b = dt ? dayMap.get(toIsoKey(dt)) : null;
+      if (b) b.revenueCny = Math.round((b.revenueCny + amt) * 100) / 100;
+    }
+
     let todaySpent = 0;
+    let rangeSpent = 0;
+    const activeUserSet = new Set();
+    const userTotals = new Map();
+
     for (const item of recentLedger) {
-      const b = dayMap.get(toKey(item.createdAt));
+      const b = dayMap.get(toIsoKey(item.createdAt));
       const delta = Number(item.delta || 0);
+      const uid = String(item.userId || '');
       if (b) {
         if (['redeem', 'purchase', 'grant'].includes(item.type) && delta > 0) b.credited += delta;
         if (item.type === 'hold' && delta < 0) b.imageSpent += Math.abs(delta);
@@ -571,8 +1216,18 @@ class MongoStore {
           b.imageSpent = Math.max(0, b.imageSpent - delta);
         }
       }
-      if (new Date(item.createdAt) >= startOfDay && delta < 0) {
-        todaySpent += Math.abs(delta);
+      if (delta < 0) {
+        const spent = Math.abs(delta);
+        rangeSpent += spent;
+        if (new Date(item.createdAt) >= startOfDay) todaySpent += spent;
+        if (uid) {
+          activeUserSet.add(uid);
+          userTotals.set(uid, (userTotals.get(uid) || 0) + spent);
+        }
+      } else if ((item.type === 'settle' || item.type === 'refund') && delta > 0) {
+        rangeSpent = Math.max(0, rangeSpent - delta);
+        if (new Date(item.createdAt) >= startOfDay) todaySpent = Math.max(0, todaySpent - delta);
+        if (uid) userTotals.set(uid, Math.max(0, (userTotals.get(uid) || 0) - delta));
       }
     }
 
@@ -581,27 +1236,83 @@ class MongoStore {
       const val = Math.round(Number(tx.tokenValue || 0));
       if (val >= 0) continue;
       const spent = Math.abs(val);
-      const b = dayMap.get(toKey(tx.createdAt));
+      rangeSpent += spent;
+      const b = dayMap.get(toIsoKey(tx.createdAt));
       if (b) b.chatSpent += spent;
       if (new Date(tx.createdAt) >= startOfDay) todaySpent += spent;
+      const uid = String(tx.user || '');
+      if (uid) {
+        activeUserSet.add(uid);
+        userTotals.set(uid, (userTotals.get(uid) || 0) + spent);
+      }
       const m = tx.model || 'unknown';
-      modelTotals.set(m, (modelTotals.get(m) || 0) + spent);
+      const prev = modelTotals.get(m) || { spent: 0, calls: 0 };
+      prev.spent += spent;
+      if (tx.tokenType === 'completion' || !tx.tokenType) prev.calls += 1;
+      modelTotals.set(m, prev);
     }
 
     const topModels = Array.from(modelTotals.entries())
-      .map(([model, spent]) => ({ model, spent }))
+      .map(([model, info]) => ({ model, spent: info.spent, calls: info.calls }))
+      .sort((a, b) => b.spent - a.spent)
+      .slice(0, 8);
+
+    const topUserEntries = Array.from(userTotals.entries())
+      .map(([userId, spent]) => ({ userId, spent }))
       .sort((a, b) => b.spent - a.spent)
       .slice(0, 6);
 
+    const validTopIds = topUserEntries
+      .map((e) => e.userId)
+      .filter((id) => ObjectId.isValid(id))
+      .map((id) => new ObjectId(id));
+    let topUserMap = new Map();
+    if (validTopIds.length > 0 && this.users) {
+      const uDocs = await this.users
+        .find({ _id: { $in: validTopIds } }, { projection: { email: 1, name: 1, username: 1, group: 1 } })
+        .toArray();
+      topUserMap = new Map(uDocs.map((u) => [String(u._id), u]));
+    }
+    const topUsers = topUserEntries.map((e) => {
+      const u = topUserMap.get(e.userId);
+      return {
+        userId: e.userId,
+        email: u?.email || '',
+        name: u?.name || u?.username || '',
+        group: u?.group || 'default',
+        spent: e.spent,
+      };
+    });
+
+    const channelSummary = {
+      total: channels.length,
+      enabled: channels.filter((c) => c.enabled !== false).length,
+      healthy: channels.filter((c) => c.enabled !== false && c.lastTestOk === true).length,
+      unhealthy: channels.filter((c) => c.enabled !== false && c.lastTestOk === false).length,
+    };
+
     return {
+      rangeDays,
       totalUsers,
+      newUsersInRange: newUsersDocs.length,
+      activeUsersInRange: activeUserSet.size,
+      payingUsersCount,
+      conversionRate,
       totalImageTasks,
       completedImageTasks,
-      paidOrdersCount: paidOrders.length,
-      totalRevenueCny,
+      failedImageTasks,
+      paidOrdersCount,
+      pendingOrdersCount,
+      totalRevenueCny: Math.round(totalRevenueCny * 100) / 100,
+      rangeRevenueCny: Math.round(rangeRevenueCny * 100) / 100,
+      todayRevenueCny: Math.round(todayRevenueCny * 100) / 100,
+      arpu,
       todaySpent,
+      rangeSpent,
       daily: days,
       topModels,
+      topUsers,
+      channelSummary,
     };
   }
 }

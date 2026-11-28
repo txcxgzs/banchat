@@ -79,6 +79,21 @@ const loadWalletPage = () =>
     Component: m.default,
   }));
 
+const loadImageStudioPage = () =>
+  importWithRecovery(() => import('~/components/Studio/ImageStudioPage')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadLandingPage = () =>
+  importWithRecovery(() => import('~/components/Landing/LandingPage')).then((m) => ({
+    Component: m.default,
+  }));
+
+const loadLocalVaultPage = () =>
+  importWithRecovery(() => import('~/components/Vault/LocalVaultPage')).then((m) => ({
+    Component: m.default,
+  }));
+
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
@@ -131,6 +146,11 @@ export const router = createBrowserRouter(
           element: <ResetPassword />,
         },
       ],
+    },
+    {
+      path: 'welcome',
+      lazy: loadLandingPage,
+      errorElement: <RouteErrorBoundary />,
     },
     {
       path: 'verify',
@@ -236,6 +256,14 @@ export const router = createBrowserRouter(
                 {
                   path: 'wallet',
                   lazy: loadWalletPage,
+                },
+                {
+                  path: 'studio',
+                  lazy: loadImageStudioPage,
+                },
+                {
+                  path: 'vault',
+                  lazy: loadLocalVaultPage,
                 },
               ],
             },

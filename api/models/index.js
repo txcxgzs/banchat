@@ -14,6 +14,10 @@ const {
   createChannelStorageConfigReader,
 } = require('@librechat/api');
 const getLogStores = require('~/cache/getLogStores');
+const {
+  applyDynamicChatPricing,
+  archiveDeletedConversations,
+} = require('~/server/services/BanchatBillingBridge');
 
 const messageBudget = createMessageBudgetReader();
 const channelStorageConfig = createChannelStorageConfigReader();
@@ -41,8 +45,44 @@ const seedDatabase = async () => {
   await methods.seedSystemGrants();
 };
 
+const originalSpendTokens = methods.spendTokens;
+const originalSpendStructuredTokens = methods.spendStructuredTokens;
+const originalDeleteConvos = methods.deleteConvos;
+
+async function spendTokensWithBilling(txData, tokenUsage) {
+  const priced = await applyDynamicChatPricing(methods, txData, tokenUsage).catch(() => null);
+  if (priced?.handled) {
+    return;
+  }
+  return originalSpendTokens(priced?.patchedTxData || txData, tokenUsage);
+}
+
+async function spendStructuredTokensWithBilling(txData, tokenUsage) {
+  const priced = await applyDynamicChatPricing(methods, txData, tokenUsage).catch(() => null);
+  if (priced?.handled) {
+    return { prompt: undefined, completion: undefined };
+  }
+  return originalSpendStructuredTokens(priced?.patchedTxData || txData, tokenUsage);
+}
+
+async function deleteConvosWithRetention(user, filter, options = {}) {
+  const userBeforeDelete = options?.beforeDelete;
+  return originalDeleteConvos(user, filter, {
+    ...options,
+    beforeDelete: async (conversationIds) => {
+      await archiveDeletedConversations(conversationIds, user);
+      if (typeof userBeforeDelete === 'function') {
+        await userBeforeDelete(conversationIds);
+      }
+    },
+  });
+}
+
 module.exports = {
   ...methods,
+  spendTokens: spendTokensWithBilling,
+  spendStructuredTokens: spendStructuredTokensWithBilling,
+  deleteConvos: deleteConvosWithRetention,
   initializeFavorites: (config) => favorites.initialize(getPersistenceConfig(config)),
   closeFavorites: favorites.close,
   initializeMessageBudget: messageBudget.initialize,

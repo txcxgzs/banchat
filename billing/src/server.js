@@ -3,7 +3,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const { MongoClient } = require('mongodb');
 const { MongoStore } = require('./mongoStore');
-const { IMAGE_MODELS } = require('./imageService');
+const { IMAGE_MODELS, recoverStaleImageTasks, cleanupExpiredStagingFiles } = require('./imageService');
 const { buildEpaySubmitUrl, verifyEpaySign } = require('./epay');
 const { registerImageRoutes } = require('./imageRoutes');
 const { registerAdminRoutes } = require('./adminRoutes');
@@ -46,22 +46,30 @@ const DEFAULT_PLANS = [
   { id: 'pack_max', name: '专业包', priceCny: 99, credits: 130000, description: '赠送 30% 积分，支持高清生图工作流' },
 ];
 
-function requireUser(req, res, next) {
-  const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : '';
-  if (!token || !JWT_SECRET) {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: '请先登录' });
-  }
-  try {
-    const payload = jwt.verify(token, JWT_SECRET);
-    req.userId = String(payload.id || payload.userId || payload.sub || '');
-    if (!req.userId) {
-      return res.status(401).json({ error: 'UNAUTHORIZED', message: '无效的用户凭证' });
+function createRequireUser(store) {
+  return async (req, res, next) => {
+    const header = req.headers.authorization || '';
+    const token = header.startsWith('Bearer ') ? header.slice(7) : '';
+    if (!token || !JWT_SECRET) {
+      return res.status(401).json({ error: 'UNAUTHORIZED', message: '请先登录' });
     }
-    return next();
-  } catch {
-    return res.status(401).json({ error: 'UNAUTHORIZED', message: '登录已过期，请重新登录' });
-  }
+    try {
+      const payload = jwt.verify(token, JWT_SECRET);
+      req.userId = String(payload.id || payload.userId || payload.sub || '');
+      if (!req.userId) {
+        return res.status(401).json({ error: 'UNAUTHORIZED', message: '无效的用户凭证' });
+      }
+      if (typeof store.isUserDisabled === 'function' && (await store.isUserDisabled(req.userId))) {
+        return res.status(403).json({ error: 'USER_DISABLED', message: '账号已被封禁，请联系管理员' });
+      }
+      return next();
+    } catch (err) {
+      if (err?.name === 'JsonWebTokenError' || err?.name === 'TokenExpiredError') {
+        return res.status(401).json({ error: 'UNAUTHORIZED', message: '登录已过期，请重新登录' });
+      }
+      return next(err);
+    }
+  };
 }
 
 function createRequireAdmin(store) {
@@ -112,9 +120,9 @@ async function main() {
   await client.connect();
   const db = client.db();
   const DEFAULT_GROUPS = [
-    { id: 'default', name: '普通用户', discount: 1.0, dailyFreeCredits: 0, maxConcurrency: 3 },
-    { id: 'vip', name: 'VIP 会员', discount: 0.8, dailyFreeCredits: 500, maxConcurrency: 6 },
-    { id: 'svip', name: 'SVIP 尊享', discount: 0.6, dailyFreeCredits: 2000, maxConcurrency: 12 },
+    { id: 'default', name: '普通用户', discount: 1.0, dailyFreeCredits: 0, maxConcurrency: 3, storageQuotaMb: 50 },
+    { id: 'vip', name: 'VIP 会员', discount: 0.8, dailyFreeCredits: 500, maxConcurrency: 6, storageQuotaMb: 500 },
+    { id: 'svip', name: 'SVIP 尊享', discount: 0.6, dailyFreeCredits: 2000, maxConcurrency: 12, storageQuotaMb: 2048 },
   ];
 
   const store = new MongoStore(db);
@@ -124,10 +132,14 @@ async function main() {
     store.seedPlans(DEFAULT_PLANS),
     store.seedGroups(DEFAULT_GROUPS),
   ]);
+  await recoverStaleImageTasks(store);
+  cleanupExpiredStagingFiles();
+  setInterval(() => cleanupExpiredStagingFiles(), 10 * 60 * 1000).unref();
   const requireAdmin = createRequireAdmin(store);
+  const requireUser = createRequireUser(store);
 
   const app = express();
-  app.use(express.json());
+  app.use(express.json({ limit: '15mb' }));
 
   const rateLimit = createRateLimiter(30);
 
@@ -182,8 +194,15 @@ async function main() {
     '/billing/referral',
     requireUser,
     asyncHandler(async (req, res) => {
-      const referral = await store.getOrCreateReferral(req.userId);
-      res.json({ referral });
+      const [referral, settings] = await Promise.all([
+        store.getOrCreateReferral(req.userId),
+        store.getSettings(),
+      ]);
+      res.json({
+        referral,
+        bonusCredits: Math.max(0, Number(settings?.referralBonusCredits ?? 500)),
+        commissionRate: Math.min(0.5, Math.max(0, Number(settings?.referralCommissionRate || 0))),
+      });
     }),
   );
 
@@ -196,7 +215,9 @@ async function main() {
       if (!code) {
         throw new BillingError('INVALID_CODE', '请输入有效的邀请码');
       }
-      const claimed = await store.claimReferral(req.userId, code, 500);
+      const settings = await store.getSettings();
+      const bonusCredits = Math.max(0, Number(settings?.referralBonusCredits ?? 500));
+      const claimed = await store.claimReferral(req.userId, code, bonusCredits);
       if (!claimed) {
         throw new BillingError('CLAIM_FAILED', '邀请码无效、不能邀请自己，或已绑定过邀请人', 400);
       }
@@ -288,11 +309,92 @@ async function main() {
   );
 
   app.get(
+    '/billing/storage',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const [group, usage] = await Promise.all([
+        store.getUserGroup(req.userId),
+        store.getUserStorageUsageBytes(req.userId),
+      ]);
+      const quotaMb = Math.max(0, Number(group?.storageQuotaMb ?? 50));
+      res.json({
+        usedBytes: usage.usedBytes,
+        cloudCount: usage.cloudCount,
+        quotaMb,
+        quotaBytes: quotaMb * 1024 * 1024,
+      });
+    }),
+  );
+
+  app.get(
+    '/billing/user/conversations-export',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const limit = Math.min(Math.max(Number(req.query.limit || 100), 1), 200);
+      const conversations = await store.exportUserConversations(req.userId, limit);
+      res.json({ conversations });
+    }),
+  );
+
+  app.get(
     '/billing/orders',
     requireUser,
     asyncHandler(async (req, res) => {
       const orders = await store.listUserOrders(req.userId, 50);
       res.json({ orders });
+    }),
+  );
+
+  app.get(
+    '/billing/orders/:orderId',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const order = await store.findUserOrder(req.params.orderId, req.userId);
+      if (!order) {
+        return res.status(404).json({ error: 'ORDER_NOT_FOUND', message: '订单不存在' });
+      }
+      return res.json({ order });
+    }),
+  );
+
+  function computeDiscountedAmount(originalAmountCny, coupon) {
+    if (coupon.discountType === 'fixed') {
+      return Math.max(0.01, Math.round((originalAmountCny - coupon.discountValue) * 100) / 100);
+    }
+    const pct = Math.min(99, Math.max(0, Number(coupon.discountValue || 0)));
+    return Math.max(0.01, Math.round(originalAmountCny * (1 - pct / 100) * 100) / 100);
+  }
+
+  app.post(
+    '/billing/coupons/preview',
+    requireUser,
+    rateLimit,
+    asyncHandler(async (req, res) => {
+      const dbPlans = await store.listPlans({ activeOnly: true });
+      const activePlans = dbPlans.length ? dbPlans : DEFAULT_PLANS;
+      const plan = activePlans.find((p) => p.id === req.body?.planId);
+      if (!plan) {
+        throw new BillingError('INVALID_PLAN', '套餐不存在');
+      }
+      const rawCoupon = String(req.body?.code || '').trim().toUpperCase();
+      if (!rawCoupon) {
+        throw new BillingError('INVALID_COUPON', '请输入优惠码');
+      }
+      const originalAmountCny = Number(plan.priceCny);
+      const coupon = await store.findValidCoupon(rawCoupon, originalAmountCny);
+      if (!coupon) {
+        throw new BillingError('INVALID_COUPON', '优惠券无效、已过期或不满足最低消费条件', 400);
+      }
+      const finalAmountCny = computeDiscountedAmount(originalAmountCny, coupon);
+      res.json({
+        code: coupon.code,
+        discountType: coupon.discountType,
+        discountValue: coupon.discountValue,
+        minAmountCny: Number(coupon.minAmountCny || 0),
+        originalAmountCny,
+        finalAmountCny,
+        savedCny: Math.round((originalAmountCny - finalAmountCny) * 100) / 100,
+      });
     }),
   );
 
@@ -319,14 +421,35 @@ async function main() {
       if (!plan) {
         throw new BillingError('INVALID_PLAN', '套餐不存在');
       }
+      const originalAmountCny = Number(plan.priceCny);
+      let amountCny = originalAmountCny;
+      let appliedCoupon = '';
+      const rawCoupon = String(req.body?.couponCode || '').trim().toUpperCase();
+      if (rawCoupon) {
+        const coupon = await store.findValidCoupon(rawCoupon, originalAmountCny);
+        if (!coupon) {
+          throw new BillingError('INVALID_COUPON', '优惠券无效、已过期或不满足最低消费条件', 400);
+        }
+        const incremented = await store.incrementCouponUse(coupon.code);
+        if (!incremented) {
+          throw new BillingError('INVALID_COUPON', '优惠券名额已用完', 400);
+        }
+        amountCny = computeDiscountedAmount(originalAmountCny, coupon);
+        appliedCoupon = coupon.code;
+      }
+
       const orderId = `ord_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
       const channel = req.body?.channel === 'wxpay' ? 'wxpay' : 'alipay';
       const order = await store.createOrder({
         orderId,
         userId: req.userId,
         planId: plan.id,
-        amountCny: plan.priceCny,
+        originalAmountCny,
+        amountCny,
+        couponCode: appliedCoupon,
         credits: plan.credits,
+        grantGroup: plan.grantGroup || '',
+        durationDays: Number(plan.durationDays || 0),
         channel,
         status: 'pending',
         createdAt: new Date(),
@@ -338,11 +461,11 @@ async function main() {
         pid: settings.epayPid,
         key: settings.epayKey,
         orderId,
-        amountCny: plan.priceCny,
+        amountCny,
         name: `Banchat-${plan.name}`,
         type: channel,
         notifyUrl: `${baseOrigin}/billing/epay/notify`,
-        returnUrl: `${baseOrigin}/c/new`,
+        returnUrl: `${baseOrigin}/wallet`,
       });
       res.status(201).json({ order, payUrl });
     }),
@@ -358,6 +481,13 @@ async function main() {
       }
       if (params.trade_status !== 'TRADE_SUCCESS') {
         return res.send('success');
+      }
+      const order = await store.findOrder(params.out_trade_no);
+      if (!order) {
+        return res.status(404).send('order_not_found');
+      }
+      if (Math.abs(Number(params.money) - Number(order.amountCny)) >= 0.01) {
+        return res.status(400).send('amount_mismatch');
       }
       await fulfillOrder(store, {
         orderId: params.out_trade_no,
@@ -420,10 +550,16 @@ async function main() {
       }
       const prefix = String(req.body?.prefix || 'BC').toUpperCase().replace(/[^A-Z0-9]/g, '');
       const batch = String(req.body?.batch || '').trim();
+      let expiresAt = null;
+      if (req.body?.expiresAt) {
+        const d = new Date(req.body.expiresAt);
+        if (!Number.isNaN(d.getTime())) expiresAt = d;
+      }
       const docs = Array.from({ length: count }, () => ({
         code: `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
         credits,
         batch,
+        expiresAt,
         status: 'unused',
         createdAt: new Date(),
       }));

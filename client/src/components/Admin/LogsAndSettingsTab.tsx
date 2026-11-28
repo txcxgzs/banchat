@@ -1,16 +1,36 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Input } from '@librechat/client';
-import { Download, RefreshCw, Search } from 'lucide-react';
-import { avatarTone, BTN_PRIMARY_CLS, CARD_CLS, fmtDate, TABLE_HEAD_CLS } from './types';
-import type { AdminTabProps } from './types';
+import {
+  Button,
+  Dropdown,
+  EmptyState,
+  Input,
+  Switch,
+  Tag,
+  Textarea,
+} from '@librechat/client';
+import { Activity, Download, Image as ImageIcon, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { cn } from '~/utils';
+import {
+  avatarTone,
+  ConfirmDialog,
+  fmtDate,
+  PageHeader,
+  PaginationBar,
+  Panel,
+  StatusPill,
+  TABLE_HEAD_CLS,
+} from './types';
+import type { AdminTabProps, StatusTone } from './types';
 
-const LOG_META: Record<string, { label: string; badge: string; bar: string }> = {
-  hold: { label: '生图预扣', badge: 'bg-amber-500/10 text-amber-600 dark:text-amber-400', bar: 'bg-amber-500' },
-  settle: { label: '生图结算', badge: 'bg-violet-500/10 text-violet-600 dark:text-violet-400', bar: 'bg-violet-500' },
-  refund: { label: '退款', badge: 'bg-sky-500/10 text-sky-600 dark:text-sky-400', bar: 'bg-sky-500' },
-  redeem: { label: '卡密兑换', badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', bar: 'bg-emerald-500' },
-  purchase: { label: '在线充值', badge: 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400', bar: 'bg-emerald-500' },
-  grant: { label: '系统赠送', badge: 'bg-blue-500/10 text-blue-600 dark:text-blue-400', bar: 'bg-blue-500' },
+const LOG_META: Record<string, { label: string; tone: StatusTone }> = {
+  chat: { label: '对话扣费', tone: 'info' },
+  hold: { label: '生图预扣', tone: 'warning' },
+  settle: { label: '生图结算', tone: 'info' },
+  refund: { label: '退款', tone: 'info' },
+  redeem: { label: '卡密兑换', tone: 'success' },
+  purchase: { label: '在线充值', tone: 'success' },
+  grant: { label: '系统赠送', tone: 'info' },
+  consume: { label: '手动扣减', tone: 'error' },
 };
 
 export function LogsTab({ api, notify }: AdminTabProps) {
@@ -18,16 +38,25 @@ export function LogsTab({ api, notify }: AdminTabProps) {
   const [totalLogs, setTotalLogs] = useState(0);
   const [logPage, setLogPage] = useState(1);
   const [logTotalPages, setLogTotalPages] = useState(1);
-  const [logType, setLogType] = useState('');
+  const [source, setSource] = useState<'all' | 'chat' | 'billing'>('all');
+  const [logType, setLogType] = useState('all');
   const [logQuery, setLogQuery] = useState('');
   const [tasks, setTasks] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [refundTaskId, setRefundTaskId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     try {
+      const qs = new URLSearchParams({
+        source,
+        type: logType === 'all' ? '' : logType,
+        q: logQuery,
+        page: String(logPage),
+        limit: '25',
+      });
       const [l, t] = await Promise.all([
-        api(`/billing/admin/logs?type=${encodeURIComponent(logType)}&q=${encodeURIComponent(logQuery)}&page=${logPage}&limit=25`),
+        api(`/billing/admin/logs?${qs.toString()}`),
         api('/billing/admin/image-tasks'),
       ]);
       setLogs(l.logs || []);
@@ -39,7 +68,7 @@ export function LogsTab({ api, notify }: AdminTabProps) {
     } finally {
       setLoading(false);
     }
-  }, [api, notify, logType, logQuery, logPage]);
+  }, [api, notify, source, logType, logQuery, logPage]);
 
   useEffect(() => {
     load();
@@ -58,8 +87,11 @@ export function LogsTab({ api, notify }: AdminTabProps) {
 
   const exportCsv = () => {
     const csv = [
-      'time,type,user,email,delta,note',
-      ...logs.map((l) => `${l.createdAt || ''},${l.type},${l.userId},${l.userEmail || ''},${l.delta},"${String(l.note || '').replace(/"/g, '""')}"`),
+      'time,source,type,user,email,model,tokens,delta,note',
+      ...logs.map(
+        (l) =>
+          `${l.createdAt || ''},${l.source || 'billing'},${l.type},${l.userId},${l.userEmail || ''},${l.model || ''},${l.tokens || ''},${l.delta},"${String(l.note || '').replace(/"/g, '""')}"`,
+      ),
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -72,338 +104,652 @@ export function LogsTab({ api, notify }: AdminTabProps) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold tracking-tight">使用日志与生图监控</h2>
-          <p className="text-text-secondary text-xs">全站积分变动审计、异步生图任务状态监控与人工干预</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button size="sm" variant="outline" onClick={exportCsv} className="h-8 gap-1.5 rounded-lg text-xs">
-            <Download className="h-3.5 w-3.5" />
-            导出当前页
-          </Button>
-          <Button size="sm" onClick={load} disabled={loading} className={`h-8 gap-1.5 rounded-lg text-xs ${BTN_PRIMARY_CLS}`}>
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            刷新日志
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="全站审计日志与生图监控"
+        description="合并展示对话 Token 消耗、AI 生图扣费及充值兑换流水"
+        actions={
+          <>
+            <Button size="sm" variant="outline" onClick={exportCsv} className="gap-1.5 text-xs">
+              <Download className="size-3.5" />
+              导出当前页
+            </Button>
+            <Button size="sm" onClick={load} disabled={loading} className="gap-1.5 text-xs">
+              <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
+              刷新日志
+            </Button>
+          </>
+        }
+      />
 
-      {/* Filter & Inline Metrics Pill Bar (Image 4 Style) */}
-      <div className={`${CARD_CLS} flex flex-wrap items-center justify-between gap-3 px-4 py-3`}>
+      {/* Filter Bar */}
+      <Panel className="flex flex-wrap items-center justify-between gap-3 p-3.5">
         <div className="flex flex-wrap items-center gap-2">
+          <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5">
+            {(
+              [
+                ['all', '全部来源'],
+                ['chat', '对话消耗'],
+                ['billing', '财务与生图'],
+              ] as const
+            ).map(([k, label]) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => {
+                  setSource(k);
+                  setLogPage(1);
+                }}
+                className={cn(
+                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                  source === k
+                    ? 'bg-surface-primary text-text-primary shadow-xs'
+                    : 'text-text-secondary hover:text-text-primary',
+                )}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="relative">
-            <Search className="text-text-secondary pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2" />
+            <Search className="text-text-tertiary pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2" />
             <Input
               value={logQuery}
-              onChange={(e) => { setLogQuery(e.target.value); setLogPage(1); }}
-              placeholder="搜索用户 ID / 备注关键词..."
-              className="h-8 w-56 rounded-lg pl-8 text-xs"
+              onChange={(e) => {
+                setLogQuery(e.target.value);
+                setLogPage(1);
+              }}
+              placeholder="搜索模型 / 用户 ID / 备注..."
+              className="h-8 w-52 pl-8 text-xs"
             />
           </div>
-          <select
+          <Dropdown
             value={logType}
-            onChange={(e) => { setLogType(e.target.value); setLogPage(1); }}
-            className="bg-surface-primary border-border-light h-8 rounded-lg border px-2.5 text-xs outline-none"
-          >
-            <option value="">全部类型</option>
-            <option value="hold">生图预扣</option>
-            <option value="settle">生图结算</option>
-            <option value="refund">退款</option>
-            <option value="redeem">卡密兑换</option>
-            <option value="purchase">在线充值</option>
-            <option value="grant">系统赠送</option>
-          </select>
+            onChange={(val) => {
+              setLogType(val);
+              setLogPage(1);
+            }}
+            variant="compact"
+            ariaLabel="按流水类型筛选"
+            options={[
+              { value: 'all', label: '全部类型' },
+              { value: 'chat', label: '对话扣费' },
+              { value: 'hold', label: '生图预扣' },
+              { value: 'settle', label: '生图结算' },
+              { value: 'refund', label: '退款' },
+              { value: 'redeem', label: '卡密兑换' },
+              { value: 'purchase', label: '在线充值' },
+              { value: 'grant', label: '系统赠送' },
+            ]}
+          />
         </div>
 
-        {/* Inline Summary Strip matching Image 4 */}
-        <div className="border-border-light bg-surface-secondary/40 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-1.5 text-xs tabular-nums">
+        <div className="border-border-light bg-surface-secondary/50 flex flex-wrap items-center gap-3 rounded-lg border px-3 py-1.5 text-xs tabular-nums">
           <span>
-            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-blue-500" />
-            记录 <strong className="font-semibold">{totalLogs.toLocaleString()}</strong>
+            总记录 <strong className="text-text-primary font-semibold">{totalLogs.toLocaleString()}</strong>
           </span>
           <span className="text-border-medium">|</span>
           <span>
-            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-rose-500" />
-            本页消耗 <strong className="font-semibold text-rose-500">-{pageStats.spent.toLocaleString()}</strong>
+            本页消耗 <strong className="text-status-error font-semibold">-{pageStats.spent.toLocaleString()}</strong>
           </span>
           <span className="text-border-medium">|</span>
           <span>
-            <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-emerald-500" />
-            本页入账 <strong className="font-semibold text-emerald-600 dark:text-emerald-400">+{pageStats.credited.toLocaleString()}</strong>
+            本页入账 <strong className="text-status-success font-semibold">+{pageStats.credited.toLocaleString()}</strong>
           </span>
         </div>
-      </div>
+      </Panel>
 
-      {/* Main Unified Ledger Table (Image 4 Style) */}
-      <div className={`${CARD_CLS} overflow-hidden`}>
+      {/* Main Ledger Table */}
+      <Panel className="overflow-hidden p-0">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-start text-xs">
             <thead className={TABLE_HEAD_CLS}>
               <tr>
                 <th className="px-4 py-3">时间 / 类型</th>
                 <th className="px-4 py-3">用户</th>
+                <th className="px-4 py-3">模型 / Tokens</th>
                 <th className="px-4 py-3">详情 / 备注</th>
                 <th className="px-4 py-3">积分变动</th>
                 <th className="px-4 py-3">账后余额</th>
-                <th className="px-4 py-3">状态</th>
               </tr>
             </thead>
             <tbody className="divide-border-light divide-y">
               {logs.map((l, idx) => {
-                const meta = LOG_META[l.type] || { label: l.type, badge: 'bg-surface-secondary text-text-secondary', bar: 'bg-blue-500' };
+                const meta = LOG_META[l.type] || { label: l.type, tone: 'neutral' as StatusTone };
                 const userLabel = l.userEmail || l.userName || l.userId;
                 const initial = String(userLabel || 'U').slice(0, 1).toUpperCase();
                 return (
-                  <tr key={idx} className="hover:bg-surface-hover/50 transition-colors">
-                    <td className="whitespace-nowrap px-4 py-3">
+                  <tr key={idx} className="hover:bg-surface-hover transition-colors">
+                    <td className="px-4 py-3 whitespace-nowrap">
                       <div className="text-text-secondary text-[11px] tabular-nums">{fmtDate(l.createdAt)}</div>
-                      <span className={`mt-1 inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${meta.badge}`}>
-                        {meta.label}
-                      </span>
+                      <div className="mt-1">
+                        <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-2">
-                        <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${avatarTone(String(userLabel))}`}>
+                        <span
+                          className={`flex size-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${avatarTone(String(userLabel))}`}
+                        >
                           {initial}
                         </span>
                         <div className="min-w-0">
-                          <div className="max-w-[180px] truncate font-medium">{userLabel}</div>
-                          {l.userGroup && (
-                            <span className="text-text-secondary text-[10px]">{l.userGroup}</span>
-                          )}
+                          <div className="text-text-primary max-w-[180px] truncate font-medium">{userLabel}</div>
+                          {l.userGroup && <span className="text-text-muted text-[10px]">{l.userGroup}</span>}
                         </div>
                       </div>
                     </td>
+                    <td className="px-4 py-3">
+                      {l.model ? (
+                        <div>
+                          <span className="bg-surface-secondary text-text-primary rounded px-1.5 py-0.5 font-mono text-[11px]">
+                            {l.model}
+                          </span>
+                          {l.tokens != null && (
+                            <div className="text-text-muted mt-0.5 text-[10px] tabular-nums">
+                              {Number(l.tokens).toLocaleString()} tokens
+                            </div>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-text-muted">-</span>
+                      )}
+                    </td>
                     <td className="max-w-md px-4 py-3">
-                      <div className="truncate font-medium">{l.note || '-'}</div>
-                      {l.refId && <div className="text-text-secondary mt-0.5 font-mono text-[10px]">REF: {l.refId}</div>}
+                      <div className="text-text-primary truncate font-medium">{l.note || '-'}</div>
+                      {l.refId && <div className="text-text-muted mt-0.5 font-mono text-[10px]">REF: {l.refId}</div>}
                     </td>
                     <td className="px-4 py-3 tabular-nums">
-                      <span className={`inline-block rounded-md px-2 py-0.5 font-semibold ${l.delta >= 0 ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400' : 'bg-rose-500/10 text-rose-500'}`}>
-                        {l.delta >= 0 ? `+${l.delta.toLocaleString()}` : l.delta.toLocaleString()}
-                      </span>
+                      <StatusPill tone={l.delta >= 0 ? 'success' : 'error'}>
+                        {l.delta >= 0 ? `+${Number(l.delta).toLocaleString()}` : Number(l.delta).toLocaleString()}
+                      </StatusPill>
                     </td>
                     <td className="text-text-secondary px-4 py-3 tabular-nums">
                       {l.balanceAfter != null ? Number(l.balanceAfter).toLocaleString() : '-'}
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex items-center gap-2">
-                        <span className={`h-4 w-1 rounded-full ${meta.bar}`} />
-                        <span className="text-text-secondary text-[11px]">已入账</span>
-                      </div>
                     </td>
                   </tr>
                 );
               })}
               {logs.length === 0 && (
-                <tr><td colSpan={6} className="text-text-secondary py-12 text-center">暂无符合条件的流水记录</td></tr>
+                <tr>
+                  <td colSpan={6}>
+                    <EmptyState icon={Activity} title="暂无符合条件的流水记录" />
+                  </td>
+                </tr>
               )}
             </tbody>
           </table>
         </div>
-        <div className="border-border-light flex items-center justify-between border-t px-4 py-2.5 text-xs">
-          <span className="text-text-secondary">第 {logPage} / {logTotalPages} 页</span>
-          <div className="flex gap-2">
-            <Button size="sm" variant="outline" disabled={logPage <= 1} onClick={() => setLogPage((p) => p - 1)}>上一页</Button>
-            <Button size="sm" variant="outline" disabled={logPage >= logTotalPages} onClick={() => setLogPage((p) => p + 1)}>下一页</Button>
-          </div>
-        </div>
-      </div>
+
+        <PaginationBar page={logPage} totalPages={logTotalPages} total={totalLogs} onPageChange={setLogPage} />
+      </Panel>
 
       {/* Image Task Monitor */}
-      <div className={`${CARD_CLS} overflow-hidden`}>
+      <Panel className="overflow-hidden p-0">
         <div className="border-border-light flex items-center justify-between border-b px-4 py-3">
-          <span className="text-sm font-semibold">AI 生图任务实时监控</span>
+          <span className="text-text-primary text-sm font-semibold">AI 生图任务实时监控</span>
           <span className="text-text-secondary text-[11px]">最近 {tasks.length} 条任务</span>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="w-full text-start text-xs">
             <thead className={TABLE_HEAD_CLS}>
-              <tr><th className="px-4 py-2.5">任务 ID</th><th className="px-4 py-2.5">模型 / 规格</th><th className="px-4 py-2.5">Prompt</th><th className="px-4 py-2.5">状态</th><th className="px-4 py-2.5 text-right">操作</th></tr>
+              <tr>
+                <th className="px-4 py-2.5">任务 ID</th>
+                <th className="px-4 py-2.5">模型 / 规格</th>
+                <th className="px-4 py-2.5">Prompt</th>
+                <th className="px-4 py-2.5">状态</th>
+                <th className="px-4 py-2.5 text-end">操作</th>
+              </tr>
             </thead>
             <tbody className="divide-border-light divide-y">
               {tasks.map((t) => (
-                <tr key={t.taskId} className="hover:bg-surface-hover/40">
+                <tr key={t.taskId} className="hover:bg-surface-hover transition-colors">
                   <td className="px-4 py-2.5 font-mono text-[11px]">{t.taskId}</td>
                   <td className="px-4 py-2.5">
-                    <span className="rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] text-violet-600 dark:text-violet-400">{t.modelId}</span>
+                    <StatusPill tone="info">{t.modelId}</StatusPill>
                     <span className="text-text-secondary ml-1.5 text-[11px]">{t.size}</span>
                   </td>
                   <td className="max-w-sm truncate px-4 py-2.5">{t.prompt}</td>
                   <td className="px-4 py-2.5">
-                    <span className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                      t.status === 'completed'
-                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-                        : t.status === 'processing'
-                          ? 'bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                          : 'bg-red-500/10 text-red-500'
-                    }`}>
+                    <StatusPill
+                      tone={t.status === 'completed' ? 'success' : t.status === 'processing' ? 'info' : 'error'}
+                      dot
+                    >
                       {t.status}
-                    </span>
+                    </StatusPill>
                   </td>
-                  <td className="px-4 py-2.5 text-right">
+                  <td className="px-4 py-2.5 text-end">
                     {t.status === 'processing' && (
-                      <Button size="sm" variant="outline" onClick={async () => { await api(`/billing/admin/image-tasks/${encodeURIComponent(t.taskId)}/refund`, { method: 'POST' }); notify('已强制退款'); load(); }}>
+                      <Button size="xs" variant="destructive-soft" onClick={() => setRefundTaskId(t.taskId)}>
                         强制退款
                       </Button>
                     )}
                   </td>
                 </tr>
               ))}
-              {tasks.length === 0 && <tr><td colSpan={5} className="text-text-secondary py-8 text-center">暂无生图任务</td></tr>}
+              {tasks.length === 0 && (
+                <tr>
+                  <td colSpan={5}>
+                    <EmptyState icon={ImageIcon} title="暂无生图任务" className="py-8" />
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </div>
-      </div>
+      </Panel>
+
+      <ConfirmDialog
+        open={Boolean(refundTaskId)}
+        destructive
+        title="强制退款并标记任务失败"
+        description={`确认取消任务 ${refundTaskId} 并将预扣积分退还给用户？`}
+        confirmLabel="确认退款"
+        onConfirm={async () => {
+          if (!refundTaskId) return;
+          await api(`/billing/admin/image-tasks/${encodeURIComponent(refundTaskId)}/refund`, { method: 'POST' });
+          notify('已强制退款');
+          setRefundTaskId(null);
+          load();
+        }}
+        onCancel={() => setRefundTaskId(null)}
+      />
     </div>
   );
 }
 
 export function SettingsTab({ api, notify }: AdminTabProps) {
-  const [form, setForm] = useState({
-    siteName: 'Banchat',
-    announcement: '',
-    imageUpstreamUrl: '',
-    imageUpstreamKey: '',
-    blockedTerms: '',
-    epayUrl: '',
-    epayPid: '',
-    epayKey: '',
-    newUserCredits: '20000',
-    allowRegistration: false,
-    requireInviteCode: true,
-    landingPrompts: '',
-    imageTemplatesText: '',
-  });
+  const [siteName, setSiteName] = useState('Banchat');
+  const [announcement, setAnnouncement] = useState('');
+  const [imageUpstreamUrl, setImageUpstreamUrl] = useState('');
+  const [imageUpstreamKey, setImageUpstreamKey] = useState('');
+  const [imageKeyMasked, setImageKeyMasked] = useState('');
+  const [blockedTerms, setBlockedTerms] = useState<string[]>([]);
+  const [newTerm, setNewTerm] = useState('');
+  const [landingPrompts, setLandingPrompts] = useState<string[]>([]);
+  const [imageTemplates, setImageTemplates] = useState<{ label: string; prompt: string }[]>([]);
+
+  const [epayUrl, setEpayUrl] = useState('');
+  const [epayPid, setEpayPid] = useState('');
+  const [epayKey, setEpayKey] = useState('');
+  const [epayKeyMasked, setEpayKeyMasked] = useState('');
+  const [newUserCredits, setNewUserCredits] = useState('20000');
+  const [referralBonusCredits, setReferralBonusCredits] = useState('500');
+  const [referralCommissionPct, setReferralCommissionPct] = useState('10');
+  const [allowRegistration, setAllowRegistration] = useState(false);
+  const [requireInviteCode, setRequireInviteCode] = useState(true);
+  const [saving, setSaving] = useState(false);
 
   useEffect(() => {
     api('/billing/admin/settings')
       .then(({ settings }) => {
         const s = settings || {};
-        setForm({
-          siteName: s.siteName || 'Banchat',
-          announcement: s.announcement || '',
-          imageUpstreamUrl: s.imageUpstreamUrl || '',
-          imageUpstreamKey: s.imageUpstreamKey || '',
-          blockedTerms: (s.blockedTerms || []).join(', '),
-          epayUrl: s.epayUrl || '',
-          epayPid: s.epayPid || '',
-          epayKey: s.epayKey || '',
-          newUserCredits: String(s.newUserCredits ?? 20000),
-          allowRegistration: Boolean(s.allowRegistration),
-          requireInviteCode: s.requireInviteCode !== false,
-          landingPrompts: (s.landingPrompts || []).join('\n'),
-          imageTemplatesText: (s.imageTemplates || []).map((t: any) => `${t.label} | ${t.prompt}`).join('\n'),
-        });
+        setSiteName(s.siteName || 'Banchat');
+        setAnnouncement(s.announcement || '');
+        setImageUpstreamUrl(s.imageUpstreamUrl || '');
+        setImageUpstreamKey('');
+        setImageKeyMasked(s.imageUpstreamKeyMasked || '');
+        setBlockedTerms(Array.isArray(s.blockedTerms) ? s.blockedTerms : []);
+        setLandingPrompts(Array.isArray(s.landingPrompts) ? s.landingPrompts : []);
+        setImageTemplates(Array.isArray(s.imageTemplates) ? s.imageTemplates : []);
+        setEpayUrl(s.epayUrl || '');
+        setEpayPid(s.epayPid || '');
+        setEpayKey('');
+        setEpayKeyMasked(s.epayKeyMasked || '');
+        setNewUserCredits(String(s.newUserCredits ?? 20000));
+        setReferralBonusCredits(String(s.referralBonusCredits ?? 500));
+        setReferralCommissionPct(String(Math.round(Number(s.referralCommissionRate ?? 0) * 100)));
+        setAllowRegistration(Boolean(s.allowRegistration));
+        setRequireInviteCode(s.requireInviteCode !== false);
       })
       .catch((e) => notify(e.message, true));
   }, [api, notify]);
 
+  const addBlockedTerm = () => {
+    const t = newTerm.trim();
+    if (!t || blockedTerms.includes(t)) return;
+    setBlockedTerms([...blockedTerms, t]);
+    setNewTerm('');
+  };
+
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    setSaving(true);
     try {
-      const landingPrompts = form.landingPrompts.split('\n').map((s) => s.trim()).filter(Boolean);
-      const imageTemplates = form.imageTemplatesText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-        .map((line) => {
-          const [label, ...rest] = line.split('|');
-          return { label: (label || '').trim(), prompt: rest.join('|').trim() };
-        })
-        .filter((t) => t.label && t.prompt);
-      await api('/billing/admin/settings', {
+      const payload: Record<string, any> = {
+        siteName,
+        announcement,
+        imageUpstreamUrl,
+        blockedTerms,
+        landingPrompts: landingPrompts.map((s) => s.trim()).filter(Boolean),
+        imageTemplates: imageTemplates
+          .map((t) => ({ label: t.label.trim(), prompt: t.prompt.trim() }))
+          .filter((t) => t.label && t.prompt),
+        epayUrl,
+        epayPid,
+        newUserCredits: Number(newUserCredits),
+        referralBonusCredits: Number(referralBonusCredits),
+        referralCommissionRate: Math.min(0.5, Math.max(0, Number(referralCommissionPct) / 100)),
+        allowRegistration,
+        requireInviteCode,
+      };
+      if (imageUpstreamKey.trim()) payload.imageUpstreamKey = imageUpstreamKey.trim();
+      if (epayKey.trim()) payload.epayKey = epayKey.trim();
+
+      const res = await api('/billing/admin/settings', {
         method: 'PUT',
-        body: JSON.stringify({
-          ...form,
-          newUserCredits: Number(form.newUserCredits),
-          blockedTerms: form.blockedTerms.split(',').map((s) => s.trim()).filter(Boolean),
-          landingPrompts,
-          imageTemplates,
-        }),
+        body: JSON.stringify(payload),
       });
+      setImageUpstreamKey('');
+      setEpayKey('');
+      if (res.settings) {
+        setImageKeyMasked(res.settings.imageUpstreamKeyMasked || '');
+        setEpayKeyMasked(res.settings.epayKeyMasked || '');
+      }
       notify('系统设置已保存');
     } catch (err: any) {
       notify(err.message, true);
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
     <form onSubmit={save} autoComplete="off" className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h2 className="text-base font-semibold tracking-tight">系统与支付设置</h2>
-          <p className="text-text-secondary text-xs">动态运营配置、易支付参数、提示词与生图模板保存即生效，无需重启容器</p>
-        </div>
-        <Button type="submit" size="sm" className={`h-8 rounded-lg px-4 text-xs ${BTN_PRIMARY_CLS}`}>
-          保存全部设置
-        </Button>
-      </div>
+      <PageHeader
+        title="系统与商业化设置"
+        description="密钥采取服务端脱敏存储；运营模板、返佣比例与风控开关保存后实时生效"
+        actions={
+          <Button type="submit" size="sm" disabled={saving}>
+            {saving ? '保存中...' : '保存全部设置'}
+          </Button>
+        }
+      />
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-        <div className={`${CARD_CLS} space-y-4 p-5`}>
-          <div className="border-border-light border-b pb-2.5 text-sm font-semibold">站点运营与生图内容安全</div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">站点顶部公告</div>
-            <textarea rows={2} value={form.announcement} onChange={(e) => setForm({ ...form, announcement: e.target.value })} placeholder="例如：欢迎使用 Banchat AI，新用户赠送 20,000 积分" className="bg-surface-secondary/50 border-border-light w-full rounded-lg border p-2.5 text-xs outline-none" />
+        {/* Left: Site Ops & Content */}
+        <Panel className="space-y-4">
+          <div className="border-border-light border-b pb-2.5">
+            <h3 className="text-text-primary text-sm font-semibold">站点公告与内容配置</h3>
           </div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">全局默认生图上游 URL（渠道池无专属图源时兜底）</div>
-            <Input name="cfg_img_url" autoComplete="off" value={form.imageUpstreamUrl} onChange={(e) => setForm({ ...form, imageUpstreamUrl: e.target.value })} placeholder="https://your-upstream/v1" />
-          </div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">全局默认生图上游 Key</div>
-            <Input name="cfg_img_key" type="password" autoComplete="new-password" value={form.imageUpstreamKey} onChange={(e) => setForm({ ...form, imageUpstreamKey: e.target.value })} placeholder="sk-..." />
-          </div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">生图违禁词（英文逗号分隔）</div>
-            <textarea rows={2} value={form.blockedTerms} onChange={(e) => setForm({ ...form, blockedTerms: e.target.value })} className="bg-surface-secondary/50 border-border-light w-full rounded-lg border p-2.5 text-xs outline-none" />
-          </div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">对话首页推荐提问词（每行一条）</div>
-            <textarea rows={3} value={form.landingPrompts} onChange={(e) => setForm({ ...form, landingPrompts: e.target.value })} placeholder="帮我写一篇小红书种草文案..." className="bg-surface-secondary/50 border-border-light w-full rounded-lg border p-2.5 text-xs outline-none" />
-          </div>
-          <div>
-            <div className="text-text-secondary mb-1 text-xs">生图模板广场（每行一条：标签 | Prompt）</div>
-            <textarea rows={3} value={form.imageTemplatesText} onChange={(e) => setForm({ ...form, imageTemplatesText: e.target.value })} placeholder="电商白底图 | 极简高端护肤品..." className="bg-surface-secondary/50 border-border-light w-full rounded-lg border p-2.5 text-xs outline-none" />
-          </div>
-        </div>
 
-        <div className={`${CARD_CLS} flex flex-col justify-between space-y-4 p-5`}>
-          <div className="space-y-4">
-            <div className="border-border-light border-b pb-2.5 text-sm font-semibold">支付通道（EPay 易支付）与注册风控</div>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <div className="text-text-secondary mb-1 text-xs">易支付网关地址</div>
-              <Input name="cfg_epay_url" autoComplete="off" value={form.epayUrl} onChange={(e) => setForm({ ...form, epayUrl: e.target.value })} placeholder="https://pay.example.com" />
+              <label className="text-text-secondary mb-1 block text-xs">站点名称</label>
+              <Input value={siteName} onChange={(e) => setSiteName(e.target.value)} />
             </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">全局默认生图上游 URL</label>
+              <Input
+                name="cfg_img_url"
+                autoComplete="off"
+                value={imageUpstreamUrl}
+                onChange={(e) => setImageUpstreamUrl(e.target.value)}
+                placeholder="https://your-upstream/v1"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="text-text-secondary mb-1 block text-xs">
+              全局默认生图上游 Key {imageKeyMasked ? `（已配置：${imageKeyMasked}）` : ''}
+            </label>
+            <Input
+              name="cfg_img_key"
+              type="password"
+              autoComplete="new-password"
+              value={imageUpstreamKey}
+              onChange={(e) => setImageUpstreamKey(e.target.value)}
+              placeholder={imageKeyMasked ? '留空保留原密钥，或输入新密钥覆盖' : 'sk-...'}
+            />
+          </div>
+
+          <div>
+            <label className="text-text-secondary mb-1 block text-xs">站点顶部公告</label>
+            <Textarea
+              rows={2}
+              value={announcement}
+              onChange={(e) => setAnnouncement(e.target.value)}
+              placeholder="例如：欢迎使用 Banchat AI，新用户赠送 20,000 积分"
+            />
+          </div>
+
+          {/* Blocked Terms Chips */}
+          <div>
+            <label className="text-text-secondary mb-1.5 block text-xs">生图违禁词过滤</label>
+            <div className="flex gap-2">
+              <Input
+                value={newTerm}
+                onChange={(e) => setNewTerm(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    addBlockedTerm();
+                  }
+                }}
+                placeholder="输入敏感词后点击添加..."
+                className="h-8 flex-1 text-xs"
+              />
+              <Button type="button" size="sm" variant="outline" onClick={addBlockedTerm}>
+                添加
+              </Button>
+            </div>
+            {blockedTerms.length > 0 && (
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {blockedTerms.map((term) => (
+                  <Tag
+                    key={term}
+                    label={term}
+                    variant="neutral"
+                    onRemove={() => setBlockedTerms(blockedTerms.filter((t) => t !== term))}
+                  />
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Visual Landing Prompts Editor */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-text-secondary text-xs">对话首页推荐提问词（最多 8 条）</label>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={landingPrompts.length >= 8}
+                onClick={() => setLandingPrompts([...landingPrompts, ''])}
+              >
+                <Plus className="size-3" />
+                新增一条
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {landingPrompts.map((prompt, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <Input
+                    value={prompt}
+                    onChange={(e) => {
+                      const next = [...landingPrompts];
+                      next[idx] = e.target.value;
+                      setLandingPrompts(next);
+                    }}
+                    placeholder="输入推荐提问词..."
+                    className="h-8 flex-1 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="destructive-soft"
+                    onClick={() => setLandingPrompts(landingPrompts.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+              {landingPrompts.length === 0 && (
+                <p className="text-text-muted text-[11px]">留空将使用系统默认推荐词</p>
+              )}
+            </div>
+          </div>
+
+          {/* Visual Image Templates Editor */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-text-secondary text-xs">生图灵感模板（最多 12 条）</label>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={imageTemplates.length >= 12}
+                onClick={() => setImageTemplates([...imageTemplates, { label: '', prompt: '' }])}
+              >
+                <Plus className="size-3" />
+                新增模板
+              </Button>
+            </div>
+            <div className="space-y-2">
+              {imageTemplates.map((tpl, idx) => (
+                <div key={idx} className="border-border-light bg-surface-secondary/40 flex items-center gap-2 rounded-lg border p-2">
+                  <Input
+                    value={tpl.label}
+                    onChange={(e) => {
+                      const next = [...imageTemplates];
+                      next[idx] = { ...next[idx], label: e.target.value };
+                      setImageTemplates(next);
+                    }}
+                    placeholder="标签（如 电商白底图）"
+                    className="h-8 w-32 shrink-0 text-xs"
+                  />
+                  <Input
+                    value={tpl.prompt}
+                    onChange={(e) => {
+                      const next = [...imageTemplates];
+                      next[idx] = { ...next[idx], prompt: e.target.value };
+                      setImageTemplates(next);
+                    }}
+                    placeholder="对应生图 Prompt..."
+                    className="h-8 flex-1 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="icon-sm"
+                    variant="destructive-soft"
+                    onClick={() => setImageTemplates(imageTemplates.filter((_, i) => i !== idx))}
+                  >
+                    <Trash2 className="size-3.5" />
+                  </Button>
+                </div>
+              ))}
+              {imageTemplates.length === 0 && (
+                <p className="text-text-muted text-[11px]">留空将使用系统默认生图模板</p>
+              )}
+            </div>
+          </div>
+        </Panel>
+
+        {/* Right: Payment & Commercial Growth */}
+        <Panel className="flex flex-col justify-between space-y-5">
+          <div className="space-y-4">
+            <div className="border-border-light border-b pb-2.5">
+              <h3 className="text-text-primary text-sm font-semibold">支付网关（EPay 易支付）与裂变风控</h3>
+            </div>
+
+            <div>
+              <label className="text-text-secondary mb-1 block text-xs">易支付网关地址</label>
+              <Input
+                name="cfg_epay_url"
+                autoComplete="off"
+                value={epayUrl}
+                onChange={(e) => setEpayUrl(e.target.value)}
+                placeholder="https://pay.example.com"
+              />
+            </div>
+
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <div className="text-text-secondary mb-1 text-xs">商户 ID (PID)</div>
-                <Input name="cfg_epay_pid" autoComplete="off" value={form.epayPid} onChange={(e) => setForm({ ...form, epayPid: e.target.value })} />
+                <label className="text-text-secondary mb-1 block text-xs">商户 ID (PID)</label>
+                <Input
+                  name="cfg_epay_pid"
+                  autoComplete="off"
+                  value={epayPid}
+                  onChange={(e) => setEpayPid(e.target.value)}
+                />
               </div>
               <div>
-                <div className="text-text-secondary mb-1 text-xs">商户密钥 (Key)</div>
-                <Input name="cfg_epay_key" type="password" autoComplete="new-password" value={form.epayKey} onChange={(e) => setForm({ ...form, epayKey: e.target.value })} />
+                <label className="text-text-secondary mb-1 block text-xs">
+                  商户密钥 {epayKeyMasked ? `（${epayKeyMasked}）` : ''}
+                </label>
+                <Input
+                  name="cfg_epay_key"
+                  type="password"
+                  autoComplete="new-password"
+                  value={epayKey}
+                  onChange={(e) => setEpayKey(e.target.value)}
+                  placeholder={epayKeyMasked ? '留空保留原密钥' : '输入商户密钥'}
+                />
               </div>
             </div>
-            <div>
-              <div className="text-text-secondary mb-1 text-xs">新用户注册赠送积分</div>
-              <Input type="number" value={form.newUserCredits} onChange={(e) => setForm({ ...form, newUserCredits: e.target.value })} />
+
+            <div className="grid grid-cols-3 gap-3">
+              <div>
+                <label className="text-text-secondary mb-1 block text-xs">新用户注册赠分</label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={newUserCredits}
+                  onChange={(e) => setNewUserCredits(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block text-xs">邀请双方赠分</label>
+                <Input
+                  type="number"
+                  min="0"
+                  value={referralBonusCredits}
+                  onChange={(e) => setReferralBonusCredits(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block text-xs">充值返佣比例 (%)</label>
+                <Input
+                  type="number"
+                  min="0"
+                  max="50"
+                  value={referralCommissionPct}
+                  onChange={(e) => setReferralCommissionPct(e.target.value)}
+                />
+              </div>
             </div>
-            <div className="border-border-light bg-surface-secondary/40 flex flex-col gap-2.5 rounded-lg border p-3.5 text-xs">
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={form.allowRegistration} onChange={(e) => setForm({ ...form, allowRegistration: e.target.checked })} />
-                允许计费中心注册开关状态
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={form.requireInviteCode} onChange={(e) => setForm({ ...form, requireInviteCode: e.target.checked })} />
-                注册需填写邀请码（防刷羊毛）
-              </label>
+
+            <div className="border-border-light bg-surface-secondary/40 space-y-3 rounded-lg border p-4 text-xs">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-text-primary font-medium">开放用户注册</div>
+                  <div className="text-text-secondary text-[11px]">控制计费中心对外展示的注册开放状态</div>
+                </div>
+                <Switch
+                  checked={allowRegistration}
+                  onCheckedChange={setAllowRegistration}
+                  aria-label="开放用户注册"
+                />
+              </div>
+              <div className="border-border-light border-t pt-3 flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-text-primary font-medium">强制注册邀请码</div>
+                  <div className="text-text-secondary text-[11px]">防止批量恶意注册刷取新客免费积分</div>
+                </div>
+                <Switch
+                  checked={requireInviteCode}
+                  onCheckedChange={setRequireInviteCode}
+                  aria-label="强制注册邀请码"
+                />
+              </div>
             </div>
           </div>
-          <Button type="submit" className={`w-full ${BTN_PRIMARY_CLS}`}>保存全部系统设置</Button>
-        </div>
+
+          <Button type="submit" disabled={saving} className="w-full">
+            {saving ? '保存中...' : '保存全部系统设置'}
+          </Button>
+        </Panel>
       </div>
     </form>
   );

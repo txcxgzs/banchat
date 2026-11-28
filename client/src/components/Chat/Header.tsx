@@ -1,7 +1,10 @@
-import { memo, useMemo, useState, useEffect } from 'react';
+import { memo, useMemo, useState, useEffect, useRef } from 'react';
 import { useRecoilValue } from 'recoil';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
+import { Coins } from 'lucide-react';
+import { TooltipAnchor } from '@librechat/client';
 import { useIsSubmitting } from '@librechat/chat/react';
+import useBalanceSummary from '~/hooks/useBalanceSummary';
 import {
   getConfigDefaults,
   Constants,
@@ -29,6 +32,57 @@ import { cn } from '~/utils';
 import store from '~/store';
 
 const defaultInterface = getConfigDefaults().interface;
+
+function BalanceHeaderPill() {
+  const navigate = useNavigate();
+  const { enabled, balance } = useBalanceSummary();
+  const credits = balance?.tokenCredits;
+  const prevRef = useRef<number | null>(null);
+  const [deducted, setDeducted] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (typeof credits !== 'number') return;
+    if (prevRef.current !== null && credits < prevRef.current) {
+      const diff = Math.round(prevRef.current - credits);
+      if (diff > 0) {
+        setDeducted(diff);
+        const timer = setTimeout(() => setDeducted(null), 4500);
+        prevRef.current = credits;
+        return () => clearTimeout(timer);
+      }
+    }
+    prevRef.current = credits;
+  }, [credits]);
+
+  if (!enabled || typeof credits !== 'number') return null;
+
+  const isLow = credits < 500;
+  return (
+    <TooltipAnchor
+      description="实时可用积分（点击前往钱包充值与账单明细）"
+      render={
+        <button
+          type="button"
+          onClick={() => navigate('/wallet')}
+          className={cn(
+            'inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors',
+            isLow
+              ? 'border-status-warning-border bg-status-warning-subtle text-status-warning'
+              : 'border-border-light bg-surface-secondary/70 text-text-primary hover:bg-surface-hover',
+          )}
+        >
+          <Coins className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="tabular-nums">{credits.toLocaleString()}</span>
+          {deducted != null && (
+            <span className="text-status-error ms-0.5 text-[11px] font-semibold tabular-nums">
+              -{deducted.toLocaleString()}
+            </span>
+          )}
+        </button>
+      }
+    />
+  );
+}
 
 /** Keep one DOM order while sharing the sidebar's scaled drawer breakpoint. */
 function Header({
@@ -171,6 +225,7 @@ function Header({
           />
         )}
         <div className={cn('items-center gap-2', isSmallScreen ? 'hidden' : 'flex')}>
+          <BalanceHeaderPill />
           {trace.show && <TraceButton onClick={trace.open} />}
           <ExportAndShareMenu
             isSharedButtonEnabled={startupConfig?.sharedLinksEnabled ?? false}

@@ -156,3 +156,33 @@ test('mergeUnifiedLedger and computeUsageSummary combine chat + billing records'
   assert.equal(paged.items.length, 1);
   assert.equal(paged.filteredSpent, 198);
 });
+
+test('fulfillOrder upgrades user group with expiry and credits referral commission', async () => {
+  const upgrades = [];
+  const store = createMemoryStore({
+    balances: { u1: 0, inviter1: 100 },
+    orders: {
+      o_vip: {
+        orderId: 'o_vip',
+        userId: 'u1',
+        planId: 'vip_month',
+        credits: 50000,
+        grantGroup: 'vip',
+        durationDays: 30,
+        status: 'pending',
+      },
+    },
+  });
+  store.setUserGroupWithExpiry = async (userId, groupId, days) => {
+    upgrades.push({ userId, groupId, days });
+  };
+  store.getSettings = async () => ({ referralCommissionRate: 0.1 });
+  store.getOrCreateReferral = async (uid) => (uid === 'u1' ? { userId: 'u1', invitedBy: 'inviter1' } : null);
+  store.addReferralEarnings = async () => {};
+
+  const out = await fulfillOrder(store, { orderId: 'o_vip', externalTxId: 'epay_99' });
+  assert.equal(out.alreadyPaid, false);
+  assert.equal(await store.getBalance('u1'), 50000);
+  assert.equal(await store.getBalance('inviter1'), 5100);
+  assert.deepEqual(upgrades, [{ userId: 'u1', groupId: 'vip', days: 30 }]);
+});

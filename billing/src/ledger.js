@@ -159,6 +159,37 @@ async function fulfillOrder(store, { orderId, externalTxId }) {
     createdAt: new Date(),
   });
 
+  if (order.grantGroup && typeof store.setUserGroupWithExpiry === 'function') {
+    await store.setUserGroupWithExpiry(order.userId, order.grantGroup, Number(order.durationDays || 0));
+  }
+
+  if (typeof store.getSettings === 'function' && typeof store.getOrCreateReferral === 'function') {
+    const settings = await store.getSettings();
+    const rate = Math.min(0.5, Math.max(0, Number(settings?.referralCommissionRate || 0)));
+    if (rate > 0) {
+      const ref = await store.getOrCreateReferral(order.userId);
+      if (ref?.invitedBy && ref.invitedBy !== order.userId) {
+        const commission = Math.floor(Number(order.credits || 0) * rate);
+        if (commission > 0) {
+          const inviterBalance = await store.credit(ref.invitedBy, commission);
+          if (typeof store.addReferralEarnings === 'function') {
+            await store.addReferralEarnings(ref.invitedBy, commission);
+          }
+          await store.appendLedger({
+            userId: ref.invitedBy,
+            type: 'grant',
+            delta: commission,
+            balanceAfter: inviterBalance,
+            refType: 'commission',
+            refId: orderId,
+            note: `好友充值返佣 (${Math.round(rate * 100)}%)`,
+            createdAt: new Date(),
+          });
+        }
+      }
+    }
+  }
+
   return { alreadyPaid: false, order, balanceAfter };
 }
 

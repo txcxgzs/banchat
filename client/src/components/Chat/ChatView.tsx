@@ -1,9 +1,11 @@
-import { memo, useEffect, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useForm } from 'react-hook-form';
 import { useParams } from 'react-router-dom';
-import { Constants } from 'librechat-data-provider';
+import { useQueryClient } from '@tanstack/react-query';
+import { Constants, QueryKeys } from 'librechat-data-provider';
+import { saveLocalConversationsBulk } from '~/utils/localVault';
 import { ChatScreen, QueuedTurnPortalProvider } from '@librechat/chat/components';
 import {
   submissionByIndex,
@@ -118,6 +120,61 @@ function ChatViewPane({
 
   const fileMap = useFileMapContext();
   const chat = useChatContext();
+  const queryClient = useQueryClient();
+  const wasSubmittingRef = useRef(false);
+
+  // Prefill composer when resuming a conversation from Local Vault (/vault)
+  useEffect(() => {
+    if (routedConversation) return;
+    try {
+      const resumed = sessionStorage.getItem('banchat_resume_prompt');
+      if (resumed) {
+        methods.setValue('text', resumed, { shouldDirty: true });
+        sessionStorage.removeItem('banchat_resume_prompt');
+      }
+    } catch {
+      /* ignore sessionStorage access errors */
+    }
+  }, [routedConversation, methods]);
+
+  // Refresh live balance right after a message finishes streaming
+  useEffect(() => {
+    const active = Boolean(rootSubmission);
+    if (wasSubmittingRef.current && !active) {
+      queryClient.invalidateQueries({ queryKey: [QueryKeys.balance] });
+    }
+    wasSubmittingRef.current = active;
+  }, [rootSubmission, queryClient]);
+
+  // Silently archive conversation & messages to browser IndexedDB for offline resilience
+  useEffect(() => {
+    if (!routedConversation || rootSubmission || !Array.isArray(messages) || messages.length === 0) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const convo = chat.conversation;
+      saveLocalConversationsBulk([
+        {
+          conversationId,
+          title: convo?.title || '新对话',
+          model: convo?.model || undefined,
+          endpoint: convo?.endpoint || undefined,
+          updatedAt: convo?.updatedAt || new Date().toISOString(),
+          savedAt: new Date().toISOString(),
+          messages: messages.map((m) => ({
+            messageId: m.messageId,
+            sender: m.sender || '',
+            text: typeof m.text === 'string' ? m.text : '',
+            isCreatedByUser: Boolean(m.isCreatedByUser),
+            model: m.model || null,
+            tokenCount: typeof m.tokenCount === 'number' ? m.tokenCount : null,
+            createdAt: m.createdAt ? String(m.createdAt) : undefined,
+          })),
+        },
+      ]).catch(() => {});
+    }, 800);
+    return () => clearTimeout(timer);
+  }, [routedConversation, conversationId, rootSubmission, messages, chat.conversation]);
   const target = useTarget(chat.conversation, chat.setConversation);
   const agentsMap = useAgentsMapContext();
   const assistantsMap = useAssistantsMapContext();

@@ -1,17 +1,46 @@
 const crypto = require('crypto');
 const { BillingError, fulfillOrder, refundHold, mergeUnifiedLedger } = require('./ledger');
-const { ADMIN_HTML } = require('./adminHtml');
+
+function maskSecret(val) {
+  const s = String(val || '');
+  if (!s) return '';
+  if (s.length <= 8) return '***';
+  return `${s.slice(0, 4)}***${s.slice(-4)}`;
+}
+
+function sanitizeChannel(c) {
+  if (!c) return c;
+  return {
+    ...c,
+    apiKey: undefined,
+    hasApiKey: Boolean(c.apiKey),
+    apiKeyMasked: c.apiKey ? `${c.apiKey.slice(0, 6)}***${c.apiKey.slice(-4)}` : '',
+  };
+}
+
+function sanitizeSettings(s = {}) {
+  return {
+    ...s,
+    epayKey: undefined,
+    hasEpayKey: Boolean(s.epayKey),
+    epayKeyMasked: maskSecret(s.epayKey),
+    imageUpstreamKey: undefined,
+    hasImageUpstreamKey: Boolean(s.imageUpstreamKey),
+    imageUpstreamKeyMasked: maskSecret(s.imageUpstreamKey),
+  };
+}
 
 function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
   app.get('/billing/admin', (_req, res) => {
-    res.type('html').send(ADMIN_HTML);
+    res.redirect('/admin');
   });
 
   app.get(
     '/billing/admin/dashboard',
     requireAdmin,
-    asyncHandler(async (_req, res) => {
-      const stats = await store.getDashboardStats();
+    asyncHandler(async (req, res) => {
+      const days = Math.min(Math.max(Number(req.query.days || 7), 1), 90);
+      const stats = await store.getDashboardStats({ days });
       res.json(stats);
     }),
   );
@@ -22,10 +51,18 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     requireAdmin,
     asyncHandler(async (req, res) => {
       const search = String(req.query.search || '').trim();
-      const limit = Math.min(Math.max(Number(req.query.limit || 50), 1), 100);
-      const skip = Math.max(Number(req.query.skip || 0), 0);
-      const data = await store.listUsers({ search, limit, skip });
-      res.json(data);
+      const group = String(req.query.group || '').trim();
+      const status = String(req.query.status || '').trim();
+      const sort = String(req.query.sort || 'createdAt').trim();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(Math.max(Number(req.query.limit || 25), 1), 100);
+      const skip = req.query.skip !== undefined ? Math.max(Number(req.query.skip || 0), 0) : (page - 1) * limit;
+      const data = await store.listUsers({ search, group, status, sort, limit, skip });
+      res.json({
+        ...data,
+        page,
+        totalPages: Math.max(1, Math.ceil((data.total || 0) / limit)),
+      });
     }),
   );
 
@@ -97,10 +134,7 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     asyncHandler(async (_req, res) => {
       const channels = await store.listChannels({ activeOnly: false });
       res.json({
-        channels: channels.map((c) => ({
-          ...c,
-          apiKeyMasked: c.apiKey ? `${c.apiKey.slice(0, 6)}***${c.apiKey.slice(-4)}` : '',
-        })),
+        channels: channels.map(sanitizeChannel),
       });
     }),
   );
@@ -154,11 +188,7 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         note: String(req.body?.note || '').trim(),
       });
       res.json({
-        channel: {
-          ...saved,
-          apiKey: undefined,
-          apiKeyMasked: saved?.apiKey ? `${saved.apiKey.slice(0, 6)}***${saved.apiKey.slice(-4)}` : '',
-        },
+        channel: sanitizeChannel(saved),
       });
     }),
   );
@@ -179,19 +209,18 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         const models = Array.isArray(item.models)
           ? item.models
           : String(item.models || '').split(',').map((s) => s.trim()).filter(Boolean);
-        saved.push(
-          await store.upsertChannel({
-            id: item.id || `ch_${crypto.randomBytes(4).toString('hex')}`,
-            name,
-            type: item.type || 'openai',
-            baseUrl,
-            apiKey: String(item.apiKey || '').trim(),
-            models,
-            priority: Number(item.priority ?? 10),
-            weight: Number(item.weight ?? 100),
-            enabled: item.enabled !== false,
-          }),
-        );
+        const doc = await store.upsertChannel({
+          id: item.id || `ch_${crypto.randomBytes(4).toString('hex')}`,
+          name,
+          type: item.type || 'openai',
+          baseUrl,
+          apiKey: String(item.apiKey || '').trim(),
+          models,
+          priority: Number(item.priority ?? 10),
+          weight: Number(item.weight ?? 100),
+          enabled: item.enabled !== false,
+        });
+        saved.push(sanitizeChannel(doc));
       }
       res.status(201).json({ imported: saved.length, channels: saved });
     }),
@@ -331,7 +360,13 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         enabled: req.body?.enabled !== false,
         sortOrder: Number(req.body?.sortOrder ?? 10),
       });
-      res.json({ model: saved });
+      res.json({
+        model: {
+          ...saved,
+          apiKey: undefined,
+          hasApiKey: Boolean(saved?.apiKey),
+        },
+      });
     }),
   );
 
@@ -371,11 +406,23 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       if (!Number.isFinite(priceCny) || priceCny <= 0 || !Number.isInteger(credits) || credits <= 0) {
         throw new BillingError('INVALID_AMOUNT', '价格和积分必须大于 0');
       }
+      const features = Array.isArray(req.body?.features)
+        ? req.body.features
+        : String(req.body?.features || '')
+            .split('\n')
+            .map((s) => s.trim())
+            .filter(Boolean);
       const saved = await store.upsertPlan({
         id,
         name,
+        type: req.body?.type === 'subscription' ? 'subscription' : 'credits',
         priceCny,
+        originalPriceCny: req.body?.originalPriceCny ? Number(req.body.originalPriceCny) : null,
         credits,
+        grantGroup: String(req.body?.grantGroup || '').trim(),
+        durationDays: Math.max(0, Number(req.body?.durationDays || 0)),
+        badge: String(req.body?.badge || '').trim(),
+        features,
         description: String(req.body?.description || '').trim(),
         enabled: req.body?.enabled !== false,
         sortOrder: Number(req.body?.sortOrder ?? 10),
@@ -396,6 +443,44 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     }),
   );
 
+  // --- Coupons ---
+  app.get(
+    '/billing/admin/coupons',
+    requireAdmin,
+    asyncHandler(async (_req, res) => {
+      res.json({ coupons: await store.listCoupons() });
+    }),
+  );
+
+  app.post(
+    '/billing/admin/coupons',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const code = String(req.body?.code || '').trim().toUpperCase();
+      const discountValue = Number(req.body?.discountValue);
+      if (!code) {
+        throw new BillingError('INVALID_INPUT', '优惠码不能为空');
+      }
+      if (!Number.isFinite(discountValue) || discountValue <= 0) {
+        throw new BillingError('INVALID_AMOUNT', '优惠额度必须大于 0');
+      }
+      const coupon = await store.upsertCoupon({ ...req.body, code, discountValue });
+      res.json({ coupon });
+    }),
+  );
+
+  app.delete(
+    '/billing/admin/coupons/:code',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const deleted = await store.deleteCoupon(req.params.code);
+      if (!deleted) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: '优惠券不存在' });
+      }
+      res.json({ ok: true });
+    }),
+  );
+
   // --- Logs & Image Tasks ---
   app.get(
     '/billing/admin/logs',
@@ -404,10 +489,11 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       const type = String(req.query.type || '').trim();
       const userId = String(req.query.userId || '').trim();
       const query = String(req.query.q || '').trim();
+      const source = ['all', 'billing', 'chat'].includes(req.query.source) ? req.query.source : 'all';
       const page = Math.max(1, Number(req.query.page || 1));
-      const limit = Math.min(Math.max(1, Number(req.query.limit || 30)), 100);
+      const limit = Math.min(Math.max(1, Number(req.query.limit || 25)), 100);
       const skip = (page - 1) * limit;
-      const { logs, total } = await store.listAllLedger({ limit, skip, type, userId, query });
+      const { logs, total } = await store.listAllLedger({ limit, skip, type, userId, query, source });
       res.json({ logs, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) });
     }),
   );
@@ -445,8 +531,19 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     requireAdmin,
     asyncHandler(async (req, res) => {
       const status = String(req.query.status || '').trim();
-      const codes = await store.listRedeemCodes(100, status);
-      res.json({ codes });
+      const batch = String(req.query.batch || '').trim();
+      const query = String(req.query.q || '').trim();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(Math.max(1, Number(req.query.limit || 25)), 100);
+      const skip = (page - 1) * limit;
+      const { codes, total, batches } = await store.listRedeemCodes({ limit, skip, status, batch, query });
+      res.json({
+        codes,
+        total,
+        batches,
+        page,
+        totalPages: Math.max(1, Math.ceil((total || 0) / limit)),
+      });
     }),
   );
 
@@ -468,8 +565,17 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     requireAdmin,
     asyncHandler(async (req, res) => {
       const status = String(req.query.status || '').trim();
-      const orders = await store.listRecentOrders(100, status);
-      res.json({ orders });
+      const query = String(req.query.q || '').trim();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(Math.max(1, Number(req.query.limit || 25)), 100);
+      const skip = (page - 1) * limit;
+      const { orders, total } = await store.listRecentOrders({ limit, skip, status, query });
+      res.json({
+        orders,
+        total,
+        page,
+        totalPages: Math.max(1, Math.ceil((total || 0) / limit)),
+      });
     }),
   );
 
@@ -485,13 +591,25 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     }),
   );
 
+  app.post(
+    '/billing/admin/orders/:orderId/cancel',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const cancelled = await store.cancelOrder(req.params.orderId);
+      if (!cancelled) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: '仅支持关闭待支付订单' });
+      }
+      res.json({ order: cancelled });
+    }),
+  );
+
   // --- Settings ---
   app.get(
     '/billing/admin/settings',
     requireAdmin,
     asyncHandler(async (_req, res) => {
       const settings = await store.getSettings();
-      res.json({ settings });
+      res.json({ settings: sanitizeSettings(settings) });
     }),
   );
 
@@ -503,13 +621,23 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       if (typeof req.body?.announcement === 'string') patch.announcement = req.body.announcement;
       if (typeof req.body?.siteName === 'string') patch.siteName = req.body.siteName.trim();
       if (typeof req.body?.imageUpstreamUrl === 'string') patch.imageUpstreamUrl = req.body.imageUpstreamUrl.trim();
-      if (typeof req.body?.imageUpstreamKey === 'string') patch.imageUpstreamKey = req.body.imageUpstreamKey.trim();
+      if (typeof req.body?.imageUpstreamKey === 'string' && req.body.imageUpstreamKey.trim()) {
+        patch.imageUpstreamKey = req.body.imageUpstreamKey.trim();
+      }
       if (typeof req.body?.epayUrl === 'string') patch.epayUrl = req.body.epayUrl.trim();
       if (typeof req.body?.epayPid === 'string') patch.epayPid = req.body.epayPid.trim();
-      if (typeof req.body?.epayKey === 'string') patch.epayKey = req.body.epayKey.trim();
+      if (typeof req.body?.epayKey === 'string' && req.body.epayKey.trim()) {
+        patch.epayKey = req.body.epayKey.trim();
+      }
       if (typeof req.body?.allowRegistration === 'boolean') patch.allowRegistration = req.body.allowRegistration;
       if (typeof req.body?.requireInviteCode === 'boolean') patch.requireInviteCode = req.body.requireInviteCode;
-      if (req.body?.newUserCredits !== undefined) patch.newUserCredits = Number(req.body.newUserCredits) || 0;
+      if (req.body?.newUserCredits !== undefined) patch.newUserCredits = Math.max(0, Number(req.body.newUserCredits) || 0);
+      if (req.body?.referralBonusCredits !== undefined) {
+        patch.referralBonusCredits = Math.max(0, Number(req.body.referralBonusCredits) || 0);
+      }
+      if (req.body?.referralCommissionRate !== undefined) {
+        patch.referralCommissionRate = Math.min(0.5, Math.max(0, Number(req.body.referralCommissionRate) || 0));
+      }
       if (Array.isArray(req.body?.blockedTerms)) {
         patch.blockedTerms = req.body.blockedTerms.map((t) => String(t).trim()).filter(Boolean);
       }
@@ -523,7 +651,49 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
           .slice(0, 12);
       }
       const settings = await store.updateSettings(patch);
-      res.json({ settings });
+      res.json({ settings: sanitizeSettings(settings) });
+    }),
+  );
+
+  // --- Conversations Audit ---
+  app.get(
+    '/billing/admin/conversations',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const search = String(req.query.search || '').trim();
+      const userId = String(req.query.userId || '').trim();
+      const scope = ['all', 'active', 'deleted'].includes(req.query.scope) ? req.query.scope : 'all';
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(Math.max(1, Number(req.query.limit || 25)), 100);
+      const skip = (page - 1) * limit;
+      const { conversations, total } = await store.listAdminConversations({ search, userId, scope, limit, skip });
+      res.json({
+        conversations,
+        total,
+        page,
+        totalPages: Math.max(1, Math.ceil((total || 0) / limit)),
+      });
+    }),
+  );
+
+  app.get(
+    '/billing/admin/conversations/:conversationId/messages',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const messages = await store.getConversationMessages(req.params.conversationId);
+      res.json({ messages });
+    }),
+  );
+
+  app.delete(
+    '/billing/admin/conversations/:conversationId',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const deleted = await store.deleteAdminConversation(req.params.conversationId);
+      if (!deleted) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: '会话不存在' });
+      }
+      res.json({ ok: true });
     }),
   );
 }

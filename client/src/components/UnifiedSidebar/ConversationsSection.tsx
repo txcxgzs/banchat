@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState, useMemo, memo, useRef } from 'react';
-import { useAtomValue, useSetAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import { useNavigate } from 'react-router-dom';
 import { useRecoilValue } from 'recoil';
 import { Coins, Sparkles } from 'lucide-react';
@@ -34,7 +34,6 @@ import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { Conversations } from '~/components/Conversations';
 import { cn, collectPinnedConversations } from '~/utils';
-import { imageStudioOpenAtom } from '~/store/banchatModals';
 import SearchBar from '~/components/Nav/SearchBar';
 import store from '~/store';
 
@@ -45,7 +44,6 @@ const ConversationsSection = memo(() => {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
   const { setSidebarOpen } = useSidebarToggle();
-  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
   const { isAuthenticated } = useAuthContext();
   useTitleGeneration(isAuthenticated);
 
@@ -240,7 +238,7 @@ const ConversationsSection = memo(() => {
         <div className="grid grid-cols-2 gap-1.5 px-3 pt-2 pb-1">
           <button
             type="button"
-            onClick={() => setShowImageStudio(true)}
+            onClick={() => navigate('/studio')}
             className="border-border-light bg-surface-secondary/60 hover:bg-surface-hover text-text-primary flex items-center justify-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-medium transition-colors"
           >
             <Sparkles className="h-3.5 w-3.5 text-amber-500" />

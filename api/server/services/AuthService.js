@@ -61,6 +61,11 @@ const {
 const { registerSchema } = require('~/strategies/validators');
 const { getAppConfig } = require('~/server/services/Config');
 const { sendEmail } = require('~/server/utils');
+const {
+  getBillingSettings,
+  validateInviteCode,
+  claimInviteOnRegister,
+} = require('~/server/services/BanchatBillingBridge');
 
 const domains = {
   client: process.env.DOMAIN_CLIENT,
@@ -423,12 +428,27 @@ const registerUser = async (user, additionalData = {}) => {
 
     // Only the first user in the unscoped, single-tenant deployment bootstraps ADMIN.
     // Tenant administrators must be provisioned through a trusted administrative flow.
-    const [existingUser, userCount] = await Promise.all([
+    const [existingUser, userCount, billingSettings] = await Promise.all([
       findUser({ email }, 'email _id'),
       tenantId ? null : countUsers(),
+      getBillingSettings(),
     ]);
     const role =
       trustedAdditionalData.role ?? (userCount === 0 ? SystemRoles.ADMIN : SystemRoles.USER);
+
+    if (userCount !== 0 && billingSettings && billingSettings.allowRegistration === false) {
+      return { status: 403, message: '当前暂未开放新用户注册' };
+    }
+
+    const inviteCode = String(user?.inviteCode || trustedAdditionalData?.inviteCode || '')
+      .trim()
+      .toUpperCase();
+    if (userCount !== 0 && billingSettings && billingSettings.requireInviteCode === true) {
+      const inviter = await validateInviteCode(inviteCode);
+      if (!inviter) {
+        return { status: 400, message: '当前注册需要有效的邀请码' };
+      }
+    }
 
     /** Checked before the email-in-use answer, which it must not depend on. */
     const appConfig = await resolveAppConfigForUser(getAppConfig, { role });
@@ -458,9 +478,16 @@ const registerUser = async (user, additionalData = {}) => {
 
     const emailEnabled = checkEmailConfig();
     const disableTTL = isEnabled(process.env.ALLOW_UNVERIFIED_EMAIL_LOGIN);
+    const effectiveBalanceConfig =
+      billingSettings && typeof billingSettings.newUserCredits === 'number' && appConfig?.balance
+        ? { ...appConfig.balance, startBalance: billingSettings.newUserCredits }
+        : appConfig.balance;
 
-    const newUser = await createUser(newUserData, appConfig.balance, disableTTL, true);
+    const newUser = await createUser(newUserData, effectiveBalanceConfig, disableTTL, true);
     newUserId = newUser._id;
+    if (inviteCode) {
+      await claimInviteOnRegister(String(newUserId), inviteCode);
+    }
     if (emailEnabled && !newUser.emailVerified) {
       await sendVerificationEmail({
         _id: newUserId,
