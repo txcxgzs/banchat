@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { BillingError, holdCredits, settleHold, refundHold } = require('./ledger');
+const { sortChannelsByPriorityAndWeight } = require('./gatewayRoutes');
 
 const IMAGE_MODELS = [
   {
@@ -277,6 +278,39 @@ async function persistImageItemAsync(
   };
 }
 
+/**
+ * Ordered upstream candidates for failover: model-level override first, then every
+ * matching enabled channel (priority tiers, weighted within a tier), then global fallback.
+ */
+function resolveImageUpstreams({ model, channels = [], settings = {}, env = process.env, rng = Math.random }) {
+  const list = [];
+  const seen = new Set();
+  const push = (c) => {
+    if (!c?.upstreamUrl) return;
+    const key = `${c.upstreamUrl}|${c.apiKey || ''}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    list.push(c);
+  };
+  if (model?.upstreamUrl) {
+    push({
+      upstreamUrl: model.upstreamUrl,
+      apiKey: model.apiKey || settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '',
+    });
+  }
+  const matched = channels.filter(
+    (c) => c.enabled !== false && (!c.models?.length || c.models.includes(model?.id)),
+  );
+  for (const c of sortChannelsByPriorityAndWeight(matched, rng)) {
+    push({ upstreamUrl: c.baseUrl, apiKey: c.apiKey, channelName: c.name });
+  }
+  push({
+    upstreamUrl: settings.imageUpstreamUrl || env.IMAGE_UPSTREAM_URL || env.UPSTREAM_BASE_URL || '',
+    apiKey: settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '',
+  });
+  return list;
+}
+
 function resolveImageUpstream({ model, channels = [], settings = {}, env = process.env }) {
   if (model?.upstreamUrl) {
     return { upstreamUrl: model.upstreamUrl, apiKey: model.apiKey || settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '' };
@@ -370,7 +404,7 @@ async function startImageGeneration(
 
   await store.createImageTask(taskDoc);
 
-  const { upstreamUrl, apiKey } = resolveImageUpstream({
+  const upstreams = resolveImageUpstreams({
     model,
     channels: activeChannels,
     settings,
@@ -379,17 +413,33 @@ async function startImageGeneration(
 
   setImmediate(async () => {
     try {
-      const items = await callUpstreamImageApi({
-        upstreamUrl,
-        apiKey,
-        model: model.upstreamModel || modelId,
-        prompt: fullPrompt,
-        negativePrompt: cleanNegative,
-        size,
-        quality,
-        n: count,
-        referenceImage,
-      });
+      if (!upstreams.length) {
+        throw new Error('未配置可用的生图上游，请联系管理员在渠道管理中添加渠道');
+      }
+      let items;
+      let lastErr;
+      for (const up of upstreams) {
+        try {
+          items = await callUpstreamImageApi({
+            upstreamUrl: up.upstreamUrl,
+            apiKey: up.apiKey,
+            model: model.upstreamModel || modelId,
+            prompt: fullPrompt,
+            negativePrompt: cleanNegative,
+            size,
+            quality,
+            n: count,
+            referenceImage,
+          });
+          if (items && items.length) break;
+          lastErr = new Error('上游返回为空');
+        } catch (e) {
+          lastErr = e;
+        }
+      }
+      if (!items || !items.length) {
+        throw lastErr || new Error('所有生图上游均失败');
+      }
 
       const images = (
         await Promise.all(
@@ -451,6 +501,7 @@ module.exports = {
   validatePromptSafety,
   calculateImageCost,
   resolveImageUpstream,
+  resolveImageUpstreams,
   callUpstreamImageApi,
   persistImageItemAsync,
   startImageGeneration,

@@ -477,30 +477,11 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
               <label className="text-text-secondary mb-1 block text-xs">站点名称</label>
               <Input value={siteName} onChange={(e) => setSiteName(e.target.value)} />
             </div>
-            <div>
-              <label className="text-text-secondary mb-1 block">全局默认生图上游 URL</label>
-              <Input
-                name="cfg_img_url"
-                autoComplete="off"
-                value={imageUpstreamUrl}
-                onChange={(e) => setImageUpstreamUrl(e.target.value)}
-                placeholder="https://your-upstream/v1"
-              />
-            </div>
           </div>
 
-          <div>
-            <label className="text-text-secondary mb-1 block text-xs">
-              全局默认生图上游 Key {imageKeyMasked ? `（已配置：${imageKeyMasked}）` : ''}
-            </label>
-            <Input
-              name="cfg_img_key"
-              type="password"
-              autoComplete="new-password"
-              value={imageUpstreamKey}
-              onChange={(e) => setImageUpstreamKey(e.target.value)}
-              placeholder={imageKeyMasked ? '留空保留原密钥，或输入新密钥覆盖' : 'sk-...'}
-            />
+          <div className="border-border-light bg-surface-secondary text-text-secondary rounded-lg border p-3 text-xs leading-relaxed">
+            对话和生图的上游统一在 <strong className="text-text-primary">渠道管理</strong> 中配置，
+            支持添加多个渠道，按优先级和权重分流，失败自动切换下一个渠道。这里不再需要单独填写上游地址。
           </div>
 
           <div>
