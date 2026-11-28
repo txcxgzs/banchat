@@ -168,7 +168,11 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
         </Menu.MenuItem>
         <Menu.MenuItem onClick={() => setShowRedeem(true)} className="select-item text-sm">
           <Coins className="icon-md" aria-hidden="true" />
-          积分与卡密兑换
+          快捷充值与签到
+        </Menu.MenuItem>
+        <Menu.MenuItem onClick={() => navigate('/wallet')} className="select-item text-sm">
+          <Files className="icon-md text-emerald-500" aria-hidden="true" />
+          个人钱包与使用记录
         </Menu.MenuItem>
         {user?.role === 'ADMIN' && (
           <Menu.MenuItem onClick={() => navigate('/admin')} className="select-item text-sm">

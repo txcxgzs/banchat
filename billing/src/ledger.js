@@ -183,7 +183,7 @@ function normalizeChatTransaction(tx) {
   };
 }
 
-function mergeUnifiedLedger({ billingLedger = [], chatTransactions = [], filter = 'all', limit = 40 }) {
+function filterUnifiedLedger({ billingLedger = [], chatTransactions = [], filter = 'all', query = '' }) {
   const normalizedBilling = billingLedger.map((item) => ({
     source: 'billing',
     type: item.type,
@@ -202,14 +202,58 @@ function mergeUnifiedLedger({ billingLedger = [], chatTransactions = [], filter 
   let combined;
   if (filter === 'chat') {
     combined = normalizedChat;
+  } else if (filter === 'image') {
+    combined = normalizedBilling.filter((x) => ['hold', 'settle', 'refund'].includes(x.type));
+  } else if (filter === 'topup') {
+    combined = normalizedBilling.filter((x) => ['redeem', 'purchase', 'grant'].includes(x.type));
   } else if (filter === 'billing') {
     combined = normalizedBilling;
   } else {
     combined = [...normalizedBilling, ...normalizedChat];
   }
 
+  const q = String(query || '').trim().toLowerCase();
+  if (q) {
+    combined = combined.filter(
+      (item) =>
+        (item.note && item.note.toLowerCase().includes(q)) ||
+        (item.model && item.model.toLowerCase().includes(q)) ||
+        (item.type && item.type.toLowerCase().includes(q)),
+    );
+  }
+
   combined.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-  return combined.slice(0, limit);
+  return combined;
+}
+
+function mergeUnifiedLedger({ billingLedger = [], chatTransactions = [], filter = 'all', limit = 40 }) {
+  return filterUnifiedLedger({ billingLedger, chatTransactions, filter }).slice(0, limit);
+}
+
+function paginateUnifiedLedger({ billingLedger = [], chatTransactions = [], filter = 'all', query = '', page = 1, pageSize = 20 }) {
+  const combined = filterUnifiedLedger({ billingLedger, chatTransactions, filter, query });
+  const safePage = Math.max(1, Number(page) || 1);
+  const safeSize = Math.min(Math.max(1, Number(pageSize) || 20), 100);
+  const total = combined.length;
+  const start = (safePage - 1) * safeSize;
+  let filteredSpent = 0;
+  let filteredCredited = 0;
+  for (const item of combined) {
+    if (item.delta < 0) filteredSpent += Math.abs(item.delta);
+    else if (item.delta > 0 && ['redeem', 'purchase', 'grant'].includes(item.type)) {
+      filteredCredited += item.delta;
+    }
+  }
+
+  return {
+    items: combined.slice(start, start + safeSize),
+    total,
+    page: safePage,
+    pageSize: safeSize,
+    totalPages: Math.max(1, Math.ceil(total / safeSize)),
+    filteredSpent,
+    filteredCredited,
+  };
 }
 
 function computeUsageSummary({ billingLedger = [], chatTransactions = [], now = new Date() }) {
@@ -261,5 +305,6 @@ module.exports = {
   redeemCode,
   fulfillOrder,
   mergeUnifiedLedger,
+  paginateUnifiedLedger,
   computeUsageSummary,
 };

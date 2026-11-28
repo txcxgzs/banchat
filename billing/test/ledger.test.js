@@ -8,6 +8,7 @@ const {
   redeemCode,
   fulfillOrder,
   mergeUnifiedLedger,
+  paginateUnifiedLedger,
   computeUsageSummary,
 } = require('../src/ledger');
 
@@ -141,4 +142,17 @@ test('mergeUnifiedLedger and computeUsageSummary combine chat + billing records'
 
   const chatOnly = mergeUnifiedLedger({ billingLedger, chatTransactions, filter: 'chat' });
   assert.equal(chatOnly.length, 2);
+
+  const paged = paginateUnifiedLedger({
+    billingLedger,
+    chatTransactions,
+    filter: 'all',
+    query: 'gpt-4o-mini',
+    page: 1,
+    pageSize: 1,
+  });
+  assert.equal(paged.total, 2);
+  assert.equal(paged.totalPages, 2);
+  assert.equal(paged.items.length, 1);
+  assert.equal(paged.filteredSpent, 198);
 });

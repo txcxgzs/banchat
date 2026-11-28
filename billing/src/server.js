@@ -16,6 +16,7 @@ const {
   redeemCode,
   fulfillOrder,
   mergeUnifiedLedger,
+  paginateUnifiedLedger,
   computeUsageSummary,
 } = require('./ledger');
 
@@ -246,18 +247,52 @@ async function main() {
     '/billing/balance',
     requireUser,
     asyncHandler(async (req, res) => {
-      const filter = ['all', 'chat', 'billing'].includes(req.query.filter) ? req.query.filter : 'all';
+      const filter = ['all', 'chat', 'billing', 'image', 'topup'].includes(req.query.filter) ? req.query.filter : 'all';
       const limit = Math.min(Math.max(Number(req.query.limit || 40), 1), 100);
       const now = new Date();
       const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-      const [tokenCredits, billingLedger, chatTransactions] = await Promise.all([
+      const [tokenCredits, billingLedger, chatTransactions, group] = await Promise.all([
         store.getBalance(req.userId),
-        store.listLedger(req.userId, 100),
-        store.listChatTransactions(req.userId, 100, startOfMonth),
+        store.listLedger(req.userId, 200),
+        store.listChatTransactions(req.userId, 200, startOfMonth),
+        store.getUserGroup(req.userId),
       ]);
       const summary = computeUsageSummary({ billingLedger, chatTransactions, now });
       const ledger = mergeUnifiedLedger({ billingLedger, chatTransactions, filter, limit });
-      res.json({ tokenCredits, summary, ledger });
+      res.json({ tokenCredits, group, summary, ledger });
+    }),
+  );
+
+  app.get(
+    '/billing/usage',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const filter = ['all', 'chat', 'billing', 'image', 'topup'].includes(req.query.filter) ? req.query.filter : 'all';
+      const query = String(req.query.q || '').trim();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const pageSize = Math.min(Math.max(1, Number(req.query.pageSize || 20)), 100);
+      const [billingLedger, chatTransactions] = await Promise.all([
+        store.listLedger(req.userId, 500),
+        store.listChatTransactions(req.userId, 500),
+      ]);
+      const result = paginateUnifiedLedger({
+        billingLedger,
+        chatTransactions,
+        filter,
+        query,
+        page,
+        pageSize,
+      });
+      res.json(result);
+    }),
+  );
+
+  app.get(
+    '/billing/orders',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const orders = await store.listUserOrders(req.userId, 50);
+      res.json({ orders });
     }),
   );
 
@@ -384,9 +419,11 @@ async function main() {
         throw new BillingError('INVALID_AMOUNT', 'credits must be a positive integer');
       }
       const prefix = String(req.body?.prefix || 'BC').toUpperCase().replace(/[^A-Z0-9]/g, '');
+      const batch = String(req.body?.batch || '').trim();
       const docs = Array.from({ length: count }, () => ({
         code: `${prefix}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`,
         credits,
+        batch,
         status: 'unused',
         createdAt: new Date(),
       }));

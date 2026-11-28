@@ -74,6 +74,11 @@ const loadAdminConsole = () =>
     Component: m.default,
   }));
 
+const loadWalletPage = () =>
+  importWithRecovery(() => import('~/components/Wallet/WalletPage')).then((m) => ({
+    Component: m.default,
+  }));
+
 const baseEl = document.querySelector('base');
 const baseHref = baseEl?.getAttribute('href') || '/';
 
@@ -227,6 +232,10 @@ export const router = createBrowserRouter(
                 {
                   path: 'admin',
                   lazy: loadAdminConsole,
+                },
+                {
+                  path: 'wallet',
+                  lazy: loadWalletPage,
                 },
               ],
             },

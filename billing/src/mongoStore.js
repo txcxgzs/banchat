@@ -271,11 +271,26 @@ class MongoStore {
     return this.orders.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
   }
 
-  async listAllLedger({ limit = 100, type = '', userId = '' } = {}) {
+  async listUserOrders(userId, limit = 30) {
+    return this.orders.find({ userId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  }
+
+  async listAllLedger({ limit = 100, skip = 0, type = '', userId = '', query = '' } = {}) {
     const filter = {};
     if (type) filter.type = type;
     if (userId) filter.userId = userId;
-    return this.ledger.find(filter).sort({ createdAt: -1 }).limit(limit).toArray();
+    if (query) {
+      filter.$or = [
+        { userId: { $regex: query, $options: 'i' } },
+        { note: { $regex: query, $options: 'i' } },
+        { refId: { $regex: query, $options: 'i' } },
+      ];
+    }
+    const [logs, total] = await Promise.all([
+      this.ledger.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).toArray(),
+      this.ledger.countDocuments(filter),
+    ]);
+    return { logs, total };
   }
 
   async listAllImageTasks({ limit = 60, status = '' } = {}) {

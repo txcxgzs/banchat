@@ -403,8 +403,12 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     asyncHandler(async (req, res) => {
       const type = String(req.query.type || '').trim();
       const userId = String(req.query.userId || '').trim();
-      const logs = await store.listAllLedger({ limit: 100, type, userId });
-      res.json({ logs });
+      const query = String(req.query.q || '').trim();
+      const page = Math.max(1, Number(req.query.page || 1));
+      const limit = Math.min(Math.max(1, Number(req.query.limit || 30)), 100);
+      const skip = (page - 1) * limit;
+      const { logs, total } = await store.listAllLedger({ limit, skip, type, userId, query });
+      res.json({ logs, total, page, totalPages: Math.max(1, Math.ceil(total / limit)) });
     }),
   );
 

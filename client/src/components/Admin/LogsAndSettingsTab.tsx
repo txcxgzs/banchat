@@ -5,17 +5,27 @@ import type { AdminTabProps } from './types';
 
 export function LogsTab({ api, notify }: AdminTabProps) {
   const [logs, setLogs] = useState<any[]>([]);
+  const [totalLogs, setTotalLogs] = useState(0);
+  const [logPage, setLogPage] = useState(1);
+  const [logTotalPages, setLogTotalPages] = useState(1);
+  const [logType, setLogType] = useState('');
+  const [logQuery, setLogQuery] = useState('');
   const [tasks, setTasks] = useState<any[]>([]);
 
   const load = useCallback(async () => {
     try {
-      const [l, t] = await Promise.all([api('/billing/admin/logs'), api('/billing/admin/image-tasks')]);
+      const [l, t] = await Promise.all([
+        api(`/billing/admin/logs?type=${encodeURIComponent(logType)}&q=${encodeURIComponent(logQuery)}&page=${logPage}&limit=25`),
+        api('/billing/admin/image-tasks'),
+      ]);
       setLogs(l.logs || []);
+      setTotalLogs(l.total || 0);
+      setLogTotalPages(l.totalPages || 1);
       setTasks(t.tasks || []);
     } catch (e: any) {
       notify(e.message, true);
     }
-  }, [api, notify]);
+  }, [api, notify, logType, logQuery, logPage]);
 
   useEffect(() => {
     load();
@@ -56,7 +66,30 @@ export function LogsTab({ api, notify }: AdminTabProps) {
       </div>
 
       <div className="border-border-light bg-surface-secondary/40 overflow-x-auto rounded-2xl border">
-        <div className="border-border-light border-b px-4 py-3 text-sm font-semibold">全站积分流水</div>
+        <div className="border-border-light flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3">
+          <span className="text-sm font-semibold">全站积分流水（共 {totalLogs} 条）</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={logType}
+              onChange={(e) => { setLogType(e.target.value); setLogPage(1); }}
+              className="bg-surface-primary border-border-light h-8 rounded-lg border px-2 text-xs"
+            >
+              <option value="">全部类型</option>
+              <option value="hold">生图预扣</option>
+              <option value="settle">生图结算</option>
+              <option value="refund">退款</option>
+              <option value="redeem">卡密兑换</option>
+              <option value="purchase">在线充值</option>
+              <option value="grant">系统赠送</option>
+            </select>
+            <Input
+              value={logQuery}
+              onChange={(e) => { setLogQuery(e.target.value); setLogPage(1); }}
+              placeholder="搜索用户 ID / 备注..."
+              className="h-8 w-48 text-xs"
+            />
+          </div>
+        </div>
         <table className="w-full text-left text-xs">
           <thead className="border-border-light text-text-secondary border-b bg-surface-secondary/60">
             <tr><th className="px-4 py-2.5">类型</th><th className="px-4 py-2.5">用户</th><th className="px-4 py-2.5">变动</th><th className="px-4 py-2.5">备注</th><th className="px-4 py-2.5">时间</th></tr>
@@ -76,6 +109,11 @@ export function LogsTab({ api, notify }: AdminTabProps) {
             {logs.length === 0 && <tr><td colSpan={5} className="text-text-secondary py-8 text-center">暂无流水记录</td></tr>}
           </tbody>
         </table>
+        <div className="border-border-light flex items-center justify-end gap-2 border-t px-4 py-2.5 text-xs">
+          <Button size="sm" variant="outline" disabled={logPage <= 1} onClick={() => setLogPage((p) => p - 1)}>上一页</Button>
+          <span className="text-text-secondary">第 {logPage} / {logTotalPages} 页</span>
+          <Button size="sm" variant="outline" disabled={logPage >= logTotalPages} onClick={() => setLogPage((p) => p + 1)}>下一页</Button>
+        </div>
       </div>
     </div>
   );
