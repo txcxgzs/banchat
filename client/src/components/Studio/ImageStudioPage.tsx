@@ -27,6 +27,7 @@ import {
   Image as ImageIcon,
   ImagePlus,
   Layers,
+  Lock,
   Maximize2,
   RefreshCw,
   Settings,
@@ -46,6 +47,7 @@ import {
 import type { LocalImageRecord } from '~/utils/localVault';
 import { fmtDate, Panel, StatusPill } from '~/components/Admin/types';
 import type { StatusTone } from '~/components/Admin/types';
+import { ModelIdentityTile } from '~/components/Studio/modelIdentity';
 
 type ImageModel = {
   id: string;
@@ -109,6 +111,21 @@ function fmtMb(bytes: number) {
   return (bytes / (1024 * 1024)).toFixed(1);
 }
 
+function sizeToAspect(size: string): string | undefined {
+  const match = String(size || '').match(/^(\d+)x(\d+)$/);
+  if (!match) return undefined;
+  return `${match[1]} / ${match[2]}`;
+}
+
+function ratioPreviewStyle(id: string): React.CSSProperties {
+  const match = String(id || '').match(/^(\d+)x(\d+)$/);
+  if (!match) return {};
+  const w = Number(match[1]);
+  const h = Number(match[2]);
+  const aspect = `${w} / ${h}`;
+  return w >= h ? { width: '1.5rem', aspectRatio: aspect } : { height: '1.5rem', aspectRatio: aspect };
+}
+
 async function urlToDataUrl(url: string): Promise<{ dataUrl: string; sizeBytes: number }> {
   if (url.startsWith('data:')) {
     return { dataUrl: url, sizeBytes: Math.round((url.length * 3) / 4) };
@@ -136,6 +153,8 @@ export default function ImageStudioPage() {
 
   const [models, setModels] = useState<ImageModel[]>([]);
   const [templates, setTemplates] = useState(DEFAULT_TEMPLATES);
+  const [premiumModels, setPremiumModels] = useState<Record<string, string[]>>({});
+  const [userGroupId, setUserGroupId] = useState('default');
   const [balance, setBalance] = useState<number | null>(null);
   const [discount, setDiscount] = useState(1.0);
   const [groupName, setGroupName] = useState('');
@@ -232,6 +251,13 @@ export default function ImageStudioPage() {
         const data = await mRes.json();
         const list: ImageModel[] = data.models ?? [];
         setModels(list);
+        if (
+          data.premiumModels &&
+          typeof data.premiumModels === 'object' &&
+          !Array.isArray(data.premiumModels)
+        ) {
+          setPremiumModels(data.premiumModels);
+        }
         if (list.length > 0 && !list.some((m) => m.id === modelId)) {
           setModelId(list[0].id);
         }
@@ -256,6 +282,8 @@ export default function ImageStudioPage() {
         const b = await bRes.json();
         setBalance(b.tokenCredits ?? 0);
         setGroupName(b.group?.name || '');
+        const gid = String(b.group?.id || 'default');
+        setUserGroupId(gid);
         const d = Number(b.group?.discount ?? 1.0);
         setDiscount(Number.isFinite(d) && d > 0 && d <= 1 ? d : 1.0);
       }
@@ -438,57 +466,72 @@ export default function ImageStudioPage() {
     ? Math.min(100, Math.round((storageInfo.usedBytes / storageInfo.quotaBytes) * 100))
     : 100;
 
+  const isModelLocked = useCallback(
+    (m: ImageModel) => {
+      const allowed = premiumModels[m.id] ?? [];
+      return Array.isArray(allowed) && allowed.length > 0 && !allowed.includes(userGroupId);
+    },
+    [premiumModels, userGroupId],
+  );
+
+  const selectedModel = models.find((m) => m.id === modelId) || null;
+  const lockedSelected = selectedModel ? isModelLocked(selectedModel) : false;
+
   return (
     <div className="bg-surface-primary text-text-primary flex h-full w-full min-w-0 flex-col overflow-hidden">
       {/* Top Bar */}
-      <header className="border-border-light bg-surface-primary flex h-13 shrink-0 items-center justify-between border-b px-4 md:px-6">
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="bg-surface-inverted text-text-inverted flex size-7 items-center justify-center rounded-lg">
+      <header className="border-border-light bg-surface-primary flex h-14 shrink-0 items-center justify-between border-b px-4 md:px-6">
+        <div className="flex min-w-0 items-center gap-3">
+          <Button variant="ghost" size="sm" onClick={() => navigate('/c/new')} className="text-text-secondary -ml-2 shrink-0 gap-1.5">
+            <ArrowLeft className="size-4" />
+            <span className="hidden sm:inline">返回对话</span>
+          </Button>
+          <div className="border-border-light hidden h-5 w-px shrink-0 sm:block" />
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="bg-surface-inverted text-text-inverted flex size-7 shrink-0 items-center justify-center rounded-lg">
               <Sparkles className="size-3.5" />
             </div>
-            <span className="text-sm font-semibold tracking-tight">Banchat 生图工作台</span>
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold tracking-tight">生图工作台</div>
+              <div className="text-text-secondary hidden text-xs sm:block">描述想法，立即生成，作品自动归档</div>
+            </div>
           </div>
-          <span className="text-border-medium hidden sm:inline">|</span>
-          <nav className="hidden items-center gap-1 sm:flex">
-            <Button variant="ghost" size="xs" onClick={() => navigate('/c/new')} className="text-text-secondary gap-1.5">
-              <ArrowLeft className="size-3.5" />
-              返回对话
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <nav className="hidden items-center gap-1 md:flex">
+            <Button variant="ghost" size="sm" onClick={() => navigate('/vault')} className="text-text-secondary gap-1.5">
+              <Archive className="size-4" />
+              本地档案
             </Button>
-            <Button variant="ghost" size="xs" onClick={() => navigate('/vault')} className="text-text-secondary gap-1.5">
-              <Archive className="size-3.5" />
-              本地档案库
-            </Button>
-            <Button variant="ghost" size="xs" onClick={() => navigate('/wallet')} className="text-text-secondary gap-1.5">
-              <Wallet className="size-3.5" />
-              会员与钱包
+            <Button variant="ghost" size="sm" onClick={() => navigate('/wallet')} className="text-text-secondary gap-1.5">
+              <Wallet className="size-4" />
+              钱包
             </Button>
             {user?.role === 'ADMIN' && (
-              <Button variant="ghost" size="xs" onClick={() => navigate('/admin')} className="text-text-secondary gap-1.5">
-                <Settings className="size-3.5" />
-                运营后台
+              <Button variant="ghost" size="sm" onClick={() => navigate('/admin')} className="text-text-secondary gap-1.5">
+                <Settings className="size-4" />
+                后台
               </Button>
             )}
           </nav>
-        </div>
-
-        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => navigate('/wallet')}
-            className="border-border-light bg-surface-secondary hover:bg-surface-hover flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs transition-colors"
+            className="border-border-light bg-surface-secondary hover:bg-surface-hover flex items-center gap-2 rounded-xl border px-3 py-1.5 text-sm transition-colors"
           >
-            <Coins className="text-status-warning size-3.5" />
-            <span className="font-semibold tabular-nums">{balance == null ? '--' : balance.toLocaleString()} 积分</span>
+            <Coins className="text-status-warning size-4" />
+            <span className="font-semibold tabular-nums">{balance == null ? '--' : balance.toLocaleString()}</span>
+            <span className="text-text-secondary hidden sm:inline">积分</span>
             {discount < 1 && (
               <StatusPill tone="info">
                 {groupName} {Math.round(discount * 10)}折
               </StatusPill>
             )}
           </button>
-          <Button variant="outline" size="sm" onClick={loadStudio} disabled={loading} className="gap-1.5 text-xs">
-            <RefreshCw className={cn('size-3.5', loading && 'animate-spin')} />
-            刷新
+          <Button variant="outline" size="sm" onClick={loadStudio} disabled={loading} className="gap-1.5">
+            <RefreshCw className={cn('size-4', loading && 'animate-spin')} />
+            <span className="hidden sm:inline">刷新</span>
           </Button>
         </div>
       </header>
@@ -496,36 +539,38 @@ export default function ImageStudioPage() {
       {/* Main 2-Pane Studio */}
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
         {/* Left Creation Controls */}
-        <aside className="border-border-light bg-surface-sidebar w-full shrink-0 overflow-y-auto border-b p-4 lg:w-[390px] lg:border-r lg:border-b-0 lg:p-5">
-          <form onSubmit={handleGenerate} className="space-y-4">
+        <aside className="border-border-light bg-surface-secondary/40 w-full shrink-0 overflow-y-auto border-b p-4 lg:w-[400px] lg:border-r lg:border-b-0 lg:p-5">
+          <form onSubmit={handleGenerate} className="space-y-5">
             {/* Cloud Storage Quota Banner */}
-            <div className="border-border-light bg-surface-primary space-y-2 rounded-lg border p-3 text-xs">
-              <div className="flex items-center justify-between">
+            <div className="border-border-light bg-surface-primary space-y-2 rounded-xl border p-3.5">
+              <div className="flex items-center justify-between text-xs">
                 <span className="text-text-secondary inline-flex items-center gap-1.5">
                   <Cloud className="size-3.5" />
                   云端临时空间
                 </span>
-                <span className="font-medium tabular-nums">
+                <span className="text-text-primary font-medium tabular-nums">
                   {fmtMb(storageInfo.usedBytes)} / {storageInfo.quotaMb} MB
                 </span>
               </div>
               <div className="bg-surface-secondary h-1.5 w-full overflow-hidden rounded-full">
                 <div
-                  className={cn('h-full rounded-full', cloudFull ? 'bg-status-warning' : 'bg-status-info')}
+                  className={cn('h-full rounded-full transition-all', cloudFull ? 'bg-status-warning' : 'bg-status-info')}
                   style={{ width: `${usagePct}%` }}
                 />
               </div>
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
-                <span className="text-text-muted">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-text-muted text-xs">
                   {cloudFull ? '云端已满，新图将自动存本地' : '满额后自动转存本地浏览器'}
                 </span>
-                <div className="border-border-light bg-surface-secondary inline-flex rounded border p-0.5">
+                <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5">
                   <button
                     type="button"
                     onClick={() => setStoragePreference('auto')}
                     className={cn(
-                      'rounded px-1.5 py-0.5',
-                      storagePreference === 'auto' ? 'bg-surface-primary text-text-primary font-medium' : 'text-text-secondary',
+                      'rounded-md px-2 py-1 text-xs transition-colors',
+                      storagePreference === 'auto'
+                        ? 'bg-surface-primary text-text-primary shadow-xs font-medium'
+                        : 'text-text-secondary hover:text-text-primary',
                     )}
                   >
                     云端优先
@@ -534,8 +579,10 @@ export default function ImageStudioPage() {
                     type="button"
                     onClick={() => setStoragePreference('local')}
                     className={cn(
-                      'rounded px-1.5 py-0.5',
-                      storagePreference === 'local' ? 'bg-surface-primary text-text-primary font-medium' : 'text-text-secondary',
+                      'rounded-md px-2 py-1 text-xs transition-colors',
+                      storagePreference === 'local'
+                        ? 'bg-surface-primary text-text-primary shadow-xs font-medium'
+                        : 'text-text-secondary hover:text-text-primary',
                     )}
                   >
                     仅存本地
@@ -545,38 +592,62 @@ export default function ImageStudioPage() {
             </div>
 
             {/* Model Picker */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-text-secondary font-medium">选择生图模型</span>
-                <span className="text-text-muted text-[11px]">{models.length} 个可用</span>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-text-primary text-sm font-semibold">生图模型</span>
+                <span className="text-text-muted text-xs tabular-nums">{models.length} 个可用</span>
               </div>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-2">
                 {models.length === 0 && (
-                  <div className="text-text-secondary border-border-light bg-surface-secondary col-span-2 rounded-lg border border-dashed p-4 text-center text-xs">
+                  <div className="text-text-secondary border-border-light bg-surface-primary rounded-xl border border-dashed p-5 text-center text-sm">
                     管理员尚未配置生图模型
                   </div>
                 )}
                 {models.map((m) => {
                   const active = modelId === m.id;
                   const unitPreview = Math.max(1, Math.ceil(m.baseCredits * discount));
+                  const locked = isModelLocked(m);
                   return (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setModelId(m.id)}
                       className={cn(
-                        'rounded-lg border p-2.5 text-start transition-colors',
+                        'group relative flex w-full items-center gap-3 rounded-xl border p-3 text-start transition-all duration-150',
                         active
-                          ? 'border-border-heavy bg-surface-primary shadow-xs'
-                          : 'border-border-light bg-surface-primary/50 hover:bg-surface-hover',
+                          ? 'border-border-heavy bg-surface-primary shadow-md'
+                          : 'border-border-light bg-surface-primary/60 hover:-translate-y-px hover:border-border-medium hover:bg-surface-hover hover:shadow-sm',
                       )}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <span className="text-text-primary truncate text-xs font-semibold">{m.name}</span>
-                        <StatusPill tone={active ? 'info' : 'neutral'}>{m.badge}</StatusPill>
+                      <ModelIdentityTile id={m.id} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-text-primary truncate text-sm font-semibold">{m.name}</span>
+                          <StatusPill tone={active ? 'info' : 'neutral'}>{m.badge}</StatusPill>
+                        </div>
+                        {m.description && (
+                          <div className="text-text-secondary mt-0.5 truncate text-xs">{m.description}</div>
+                        )}
                       </div>
-                      <div className="text-text-secondary mt-1.5 flex items-center justify-between text-[11px] tabular-nums">
-                        <span>{unitPreview} 积分起</span>
+                      <div className="relative flex shrink-0 flex-col items-end">
+                        {locked ? (
+                          <span className="text-text-muted inline-flex items-center gap-1 text-xs font-medium">
+                            <Lock className="size-3" />
+                            会员
+                          </span>
+                        ) : (
+                          <>
+                            <div className="text-text-primary text-sm font-bold tabular-nums">{unitPreview}</div>
+                            <div className="text-text-muted text-xs">积分/张</div>
+                          </>
+                        )}
+                        {active && (
+                          <span className="bg-surface-inverted text-text-inverted absolute -top-1.5 -right-1 flex size-5 items-center justify-center rounded-full shadow-sm">
+                            <svg viewBox="0 0 12 12" className="size-2.5" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M2 6.5 5 9.5 10 3" />
+                            </svg>
+                          </span>
+                        )}
                       </div>
                     </button>
                   );
@@ -585,30 +656,33 @@ export default function ImageStudioPage() {
             </div>
 
             {/* Prompt & Templates */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <label className="text-text-secondary font-medium">画面描述（Prompt）</label>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor="studio-prompt" className="text-text-primary text-sm font-semibold">
+                  画面描述
+                </label>
                 <button
                   type="button"
                   onClick={() => setShowNegative((v) => !v)}
-                  className="text-text-secondary hover:text-text-primary text-[11px] underline-offset-2 hover:underline"
+                  className="text-text-secondary hover:text-text-primary text-xs transition-colors"
                 >
                   {showNegative ? '收起反向词' : '+ 反向提示词'}
                 </button>
               </div>
               <Textarea
-                rows={4}
+                id="studio-prompt"
+                rows={5}
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="描述主体、场景、光影、构图与质感（中英文均可）..."
-                className="text-xs"
+                className="text-sm"
               />
               {showNegative && (
                 <Input
                   value={negativePrompt}
                   onChange={(e) => setNegativePrompt(e.target.value)}
                   placeholder="反向提示词（不想出现的元素）"
-                  className="h-8 text-xs"
+                  className="h-9 text-sm"
                 />
               )}
               <div className="flex flex-wrap gap-1.5">
@@ -617,7 +691,7 @@ export default function ImageStudioPage() {
                     key={t.label}
                     type="button"
                     onClick={() => setPrompt(t.prompt)}
-                    className="border-border-light bg-surface-primary text-text-secondary hover:bg-surface-hover hover:text-text-primary rounded-md border px-2 py-1 text-[11px] transition-colors"
+                    className="border-border-light bg-surface-primary text-text-secondary hover:bg-surface-hover hover:text-text-primary rounded-lg border px-2.5 py-1.5 text-xs transition-colors"
                   >
                     {t.label}
                   </button>
@@ -626,14 +700,14 @@ export default function ImageStudioPage() {
             </div>
 
             {/* Reference Image */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between text-xs">
-                <span className="text-text-secondary font-medium">参考图 / 以图生图（可选）</span>
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-text-primary text-sm font-semibold">参考图</span>
                 {referenceImage && (
                   <button
                     type="button"
                     onClick={() => setReferenceImage('')}
-                    className="text-text-destructive inline-flex items-center gap-0.5 text-[11px]"
+                    className="text-text-destructive inline-flex items-center gap-0.5 text-xs hover:underline"
                   >
                     <X className="size-3" />
                     清除
@@ -648,15 +722,15 @@ export default function ImageStudioPage() {
                 onChange={(e) => handleFilePick(e.target.files?.[0])}
               />
               {referenceImage ? (
-                <div className="border-border-light bg-surface-primary flex items-center gap-3 rounded-lg border p-2">
-                  <img src={referenceImage} alt="参考图" className="size-14 shrink-0 rounded object-cover" />
-                  <div className="min-w-0 flex-1 text-[11px]">
+                <div className="border-border-light bg-surface-primary flex items-center gap-3 rounded-xl border p-2.5">
+                  <img src={referenceImage} alt="参考图" className="size-14 shrink-0 rounded-lg object-cover" />
+                  <div className="min-w-0 flex-1 text-xs">
                     <div className="text-text-primary font-medium">已挂载参考图</div>
                     <div className="text-text-secondary truncate">
                       {referenceImage.startsWith('data:') ? '本地上传图片' : referenceImage}
                     </div>
                   </div>
-                  <Button type="button" size="xs" variant="outline" onClick={() => fileInputRef.current?.click()}>
+                  <Button type="button" size="sm" variant="outline" onClick={() => fileInputRef.current?.click()}>
                     更换
                   </Button>
                 </div>
@@ -667,33 +741,33 @@ export default function ImageStudioPage() {
                     size="sm"
                     variant="outline"
                     onClick={() => fileInputRef.current?.click()}
-                    className="shrink-0 gap-1.5 text-xs"
+                    className="shrink-0 gap-1.5"
                   >
-                    <Upload className="size-3.5" />
-                    上传图片
+                    <Upload className="size-4" />
+                    上传
                   </Button>
                   <Input
                     value={referenceImage}
                     onChange={(e) => setReferenceImage(e.target.value)}
                     placeholder="或粘贴图片 URL..."
-                    className="h-8 flex-1 text-xs"
+                    className="h-9 flex-1 text-sm"
                   />
                 </div>
               )}
             </div>
 
             {/* Style Presets */}
-            <div className="space-y-1.5">
-              <div className="text-text-secondary text-xs font-medium">风格增强</div>
+            <div className="space-y-2.5">
+              <div className="text-text-primary text-sm font-semibold">风格增强</div>
               <div className="flex flex-wrap gap-1.5">
                 <button
                   type="button"
                   onClick={() => setStyle('')}
                   className={cn(
-                    'rounded-md border px-2 py-1 text-[11px] transition-colors',
+                    'rounded-lg border px-2.5 py-1.5 text-xs transition-colors',
                     style === ''
-                      ? 'border-border-heavy bg-surface-primary text-text-primary font-medium'
-                      : 'border-border-light text-text-secondary hover:bg-surface-hover',
+                      ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
+                      : 'border-border-light text-text-secondary hover:bg-surface-hover hover:text-text-primary',
                   )}
                 >
                   原汁原味
@@ -704,10 +778,10 @@ export default function ImageStudioPage() {
                     type="button"
                     onClick={() => setStyle(s.value)}
                     className={cn(
-                      'rounded-md border px-2 py-1 text-[11px] transition-colors',
+                      'rounded-lg border px-2.5 py-1.5 text-xs transition-colors',
                       style === s.value
-                        ? 'border-border-heavy bg-surface-primary text-text-primary font-medium'
-                        : 'border-border-light text-text-secondary hover:bg-surface-hover',
+                        ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
+                        : 'border-border-light text-text-secondary hover:bg-surface-hover hover:text-text-primary',
                     )}
                   >
                     {s.label}
@@ -717,37 +791,48 @@ export default function ImageStudioPage() {
             </div>
 
             {/* Aspect Ratio */}
-            <div className="space-y-1.5">
-              <div className="text-text-secondary text-xs font-medium">画面比例</div>
-              <div className="grid grid-cols-5 gap-1.5">
-                {RATIOS.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => setSize(r.id)}
-                    className={cn(
-                      'rounded-lg border py-1.5 text-center transition-colors',
-                      size === r.id
-                        ? 'border-border-heavy bg-surface-primary text-text-primary font-semibold'
-                        : 'border-border-light text-text-secondary hover:bg-surface-hover',
-                    )}
-                  >
-                    <div className="text-[11px]">{r.label}</div>
-                    <div className="text-text-muted text-[10px]">{r.desc}</div>
-                  </button>
-                ))}
+            <div className="space-y-2.5">
+              <div className="text-text-primary text-sm font-semibold">画面比例</div>
+              <div className="grid grid-cols-5 gap-2">
+                {RATIOS.map((r) => {
+                  const active = size === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      onClick={() => setSize(r.id)}
+                      className={cn(
+                        'flex flex-col items-center gap-1.5 rounded-xl border py-2.5 transition-all',
+                        active
+                          ? 'border-border-heavy bg-surface-primary shadow-sm'
+                          : 'border-border-light bg-surface-primary/60 hover:bg-surface-hover',
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'rounded-[3px] border transition-colors',
+                          active ? 'border-border-heavy bg-surface-inverted/80' : 'border-border-medium',
+                        )}
+                        style={ratioPreviewStyle(r.id)}
+                      />
+                      <span className={cn('text-xs', active ? 'text-text-primary font-semibold' : 'text-text-secondary')}>
+                        {r.label}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             {/* Quality & Count */}
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
-                <div className="text-text-secondary text-xs font-medium">画质精度</div>
-                <div className="border-border-light bg-surface-secondary grid grid-cols-2 rounded-lg border p-0.5 text-xs">
+              <div className="space-y-2.5">
+                <div className="text-text-primary text-sm font-semibold">画质</div>
+                <div className="border-border-light bg-surface-secondary grid grid-cols-2 rounded-lg border p-0.5">
                   {(
                     [
                       ['standard', '标准'],
-                      ['hd', '高清 HD'],
+                      ['hd', '高清'],
                     ] as const
                   ).map(([q, label]) => (
                     <button
@@ -755,8 +840,10 @@ export default function ImageStudioPage() {
                       type="button"
                       onClick={() => setQuality(q)}
                       className={cn(
-                        'rounded-md py-1 text-[11px] font-medium transition-colors',
-                        quality === q ? 'bg-surface-primary text-text-primary shadow-xs' : 'text-text-secondary',
+                        'rounded-md py-1.5 text-xs font-medium transition-colors',
+                        quality === q
+                          ? 'bg-surface-primary text-text-primary shadow-xs'
+                          : 'text-text-secondary hover:text-text-primary',
                       )}
                     >
                       {label}
@@ -764,17 +851,19 @@ export default function ImageStudioPage() {
                   ))}
                 </div>
               </div>
-              <div className="space-y-1.5">
-                <div className="text-text-secondary text-xs font-medium">生成张数</div>
-                <div className="border-border-light bg-surface-secondary grid grid-cols-4 rounded-lg border p-0.5 text-xs">
+              <div className="space-y-2.5">
+                <div className="text-text-primary text-sm font-semibold">张数</div>
+                <div className="border-border-light bg-surface-secondary grid grid-cols-4 rounded-lg border p-0.5">
                   {[1, 2, 3, 4].map((n) => (
                     <button
                       key={n}
                       type="button"
                       onClick={() => setCount(n)}
                       className={cn(
-                        'rounded-md py-1 text-[11px] font-medium tabular-nums transition-colors',
-                        count === n ? 'bg-surface-primary text-text-primary shadow-xs' : 'text-text-secondary',
+                        'rounded-md py-1.5 text-xs font-medium tabular-nums transition-colors',
+                        count === n
+                          ? 'bg-surface-primary text-text-primary shadow-xs'
+                          : 'text-text-secondary hover:text-text-primary',
                       )}
                     >
                       {n}
@@ -784,30 +873,49 @@ export default function ImageStudioPage() {
               </div>
             </div>
 
-            <Button type="submit" disabled={!prompt.trim() || submitting} className="w-full gap-2">
+            <Button
+              type="submit"
+              disabled={!prompt.trim() || submitting || lockedSelected}
+              className="h-11 w-full gap-2 text-sm font-semibold"
+            >
               {submitting ? <Spinner className="size-4" /> : <Sparkles className="size-4" />}
-              <span>{submitting ? '正在提交...' : `立即生成 · 预计 ${estimatedCost} 积分`}</span>
+              <span>
+                {submitting
+                  ? '正在提交...'
+                  : lockedSelected
+                    ? '会员专属模型 · 升级后可用'
+                    : `立即生成 · 预计 ${estimatedCost} 积分`}
+              </span>
             </Button>
+            {lockedSelected && (
+              <button
+                type="button"
+                onClick={() => navigate('/wallet')}
+                className="text-text-secondary hover:text-text-primary -mt-2 block w-full text-center text-xs transition-colors hover:underline"
+              >
+                前往钱包升级会员 →
+              </button>
+            )}
           </form>
         </aside>
 
         {/* Right Gallery Workspace */}
         <main className="min-h-0 flex-1 overflow-y-auto p-4 md:p-6">
-          <div className="mx-auto max-w-[1400px] space-y-4">
+          <div className="mx-auto max-w-[1440px] space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <Layers className="text-text-secondary size-4" />
-                <h2 className="text-text-primary text-base font-semibold">作品画廊</h2>
-                <span className="text-text-secondary text-xs tabular-nums">
-                  ({mergedTasks.length} · 本地 {localTasks.length})
+                <h2 className="text-text-primary text-base font-semibold tracking-tight">作品画廊</h2>
+                <span className="text-text-secondary text-sm tabular-nums">
+                  {mergedTasks.length} 件 · 本地 {localTasks.length}
                 </span>
               </div>
-              <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5 text-xs">
+              <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5">
                 {(
                   [
-                    ['all', '全部作品'],
-                    ['cloud', '云端临时'],
-                    ['local', '本地永久'],
+                    ['all', '全部'],
+                    ['cloud', '云端'],
+                    ['local', '本地'],
                   ] as const
                 ).map(([k, label]) => (
                   <button
@@ -815,7 +923,7 @@ export default function ImageStudioPage() {
                     type="button"
                     onClick={() => setSourceFilter(k)}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                      'rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
                       sourceFilter === k
                         ? 'bg-surface-primary text-text-primary shadow-xs'
                         : 'text-text-secondary hover:text-text-primary',
@@ -828,15 +936,15 @@ export default function ImageStudioPage() {
             </div>
 
             {mergedTasks.length === 0 ? (
-              <Panel className="py-16">
+              <Panel className="py-20">
                 <EmptyState
                   icon={ImageIcon}
                   title="还没有生图作品"
-                  description="支持先存云端再转存本地，或云端空间满后自动存本地浏览器"
+                  description="左侧描述想法并生成，作品会出现在这里"
                 />
               </Panel>
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
                 {mergedTasks.map((task) => {
                   const statusTone: StatusTone =
                     task.status === 'completed'
@@ -844,33 +952,47 @@ export default function ImageStudioPage() {
                       : task.status === 'processing'
                         ? 'info'
                         : 'error';
+                  const aspect = sizeToAspect(task.size);
                   return (
-                    <Panel key={`${task.isLocalOnly ? 'L' : 'C'}_${task.taskId}`} className="flex flex-col justify-between gap-3 p-3.5">
+                    <Panel
+                      key={`${task.isLocalOnly ? 'L' : 'C'}_${task.taskId}`}
+                      className="hover:border-border-medium flex flex-col justify-between gap-3 p-3 transition-colors"
+                    >
                       <div className="space-y-2">
                         {task.status === 'processing' && (
-                          <div className="border-border-light bg-surface-secondary/50 flex aspect-square flex-col items-center justify-center gap-2 rounded-lg border">
-                            <Spinner className="size-6" />
-                            <span className="text-text-secondary text-xs">AI 正在绘制中...</span>
+                          <div
+                            className="border-border-light bg-surface-secondary/60 relative flex flex-col items-center justify-center gap-2.5 overflow-hidden rounded-xl border"
+                            style={aspect ? { aspectRatio: aspect } : { aspectRatio: '1 / 1' }}
+                          >
+                            <div className="bg-surface-secondary absolute inset-0 animate-pulse" />
+                            <Spinner className="relative size-6" />
+                            <span className="text-text-secondary relative text-xs">AI 正在绘制中...</span>
                           </div>
                         )}
                         {task.status === 'failed' && (
-                          <div className="border-status-error-border bg-status-error-subtle text-status-error flex aspect-video flex-col items-center justify-center rounded-lg border p-4 text-center text-xs">
+                          <div
+                            className="border-status-error-border bg-status-error-subtle text-status-error flex flex-col items-center justify-center rounded-xl border p-6 text-center text-sm"
+                            style={aspect ? { aspectRatio: aspect } : { aspectRatio: '16 / 9' }}
+                          >
                             <div className="font-semibold">生成失败（积分已退回）</div>
-                            {task.error && <div className="mt-1 line-clamp-3 opacity-85">{task.error}</div>}
+                            {task.error && (
+                              <div className="text-text-secondary mt-1.5 line-clamp-3 text-xs opacity-85">{task.error}</div>
+                            )}
                           </div>
                         )}
                         {task.status === 'completed' && task.images.length > 0 && (
-                          <div className={cn('grid gap-1.5', task.images.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
+                          <div className={cn('grid gap-2', task.images.length > 1 ? 'grid-cols-2' : 'grid-cols-1')}>
                             {task.images.map((img, idx) => (
-                              <div key={idx} className="group border-border-light relative overflow-hidden rounded-lg border">
+                              <div key={idx} className="group border-border-light relative overflow-hidden rounded-xl border">
                                 <img
                                   src={img.url}
                                   alt={task.prompt}
                                   loading="lazy"
                                   onClick={() => setLightbox({ task, img })}
-                                  className="aspect-square w-full cursor-pointer object-cover transition-transform duration-200 group-hover:scale-[1.02]"
+                                  className="bg-surface-secondary w-full cursor-pointer object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                                  style={aspect ? { aspectRatio: aspect } : { aspectRatio: '1 / 1' }}
                                 />
-                                <div className="absolute right-1.5 bottom-1.5 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
+                                <div className="absolute top-2 right-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100">
                                   <Button
                                     size="icon-sm"
                                     variant="floating"
@@ -917,18 +1039,18 @@ export default function ImageStudioPage() {
                                 '失败'
                               )}
                             </StatusPill>
-                            <span className="bg-surface-secondary text-text-secondary rounded px-1.5 py-0.5 font-mono text-[10px]">
+                            <span className="bg-surface-secondary text-text-secondary rounded-md px-1.5 py-0.5 text-xs">
                               {task.modelId}
                             </span>
                             {task.hasReferenceImage && <StatusPill tone="info">以图生图</StatusPill>}
                           </div>
-                          <span className="text-text-muted text-[11px] tabular-nums">
+                          <span className="text-text-muted text-xs tabular-nums">
                             {task.creditsCost} 积分 · {task.size}
                           </span>
                         </div>
                         <p className="text-text-primary line-clamp-2 text-xs leading-relaxed">{task.prompt}</p>
-                        <div className="border-border-light flex items-center justify-between border-t pt-2 text-[11px]">
-                          <span className="text-text-muted tabular-nums">{fmtDate(task.createdAt)}</span>
+                        <div className="border-border-light flex items-center justify-between border-t pt-2">
+                          <span className="text-text-muted text-xs tabular-nums">{fmtDate(task.createdAt)}</span>
                           <div className="flex items-center gap-1">
                             {!task.isLocalOnly && task.status === 'completed' && task.images.length > 0 && (
                               <Button
@@ -991,10 +1113,10 @@ export default function ImageStudioPage() {
           </OGDialogHeader>
           {lightbox && (
             <div className="mt-3 space-y-3">
-              <div className="border-border-light bg-surface-secondary/40 flex max-h-[65vh] items-center justify-center overflow-hidden rounded-lg border">
+              <div className="border-border-light bg-surface-secondary/40 flex max-h-[65vh] items-center justify-center overflow-hidden rounded-xl border">
                 <img src={lightbox.img.url} alt={lightbox.task.prompt} className="max-h-[65vh] w-auto object-contain" />
               </div>
-              <p className="text-text-secondary text-xs leading-relaxed">{lightbox.task.prompt}</p>
+              <p className="text-text-secondary text-sm leading-relaxed">{lightbox.task.prompt}</p>
               <OGDialogFooter className="gap-2">
                 <Button
                   size="sm"
@@ -1006,12 +1128,12 @@ export default function ImageStudioPage() {
                   }}
                   className="gap-1.5"
                 >
-                  <ImagePlus className="size-3.5" />
+                  <ImagePlus className="size-4" />
                   设为参考图继续编辑
                 </Button>
                 <a href={lightbox.img.url} download={`banchat-${lightbox.task.taskId}.png`} target="_blank" rel="noreferrer">
                   <Button size="sm" className="gap-1.5">
-                    <Download className="size-3.5" />
+                    <Download className="size-4" />
                     下载原图
                   </Button>
                 </a>

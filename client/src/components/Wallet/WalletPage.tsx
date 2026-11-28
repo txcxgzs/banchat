@@ -53,8 +53,9 @@ import {
   TABLE_HEAD_CLS,
 } from '~/components/Admin/types';
 import type { StatusTone } from '~/components/Admin/types';
+import { ModelIdentityTile } from '~/components/Studio/modelIdentity';
 
-type WalletTab = 'topup' | 'usage' | 'orders' | 'referral';
+type WalletTab = 'topup' | 'usage' | 'orders' | 'referral' | 'pricing';
 type UsageFilter = 'all' | 'chat' | 'image' | 'topup';
 
 const TYPE_META: Record<string, { label: string; tone: StatusTone }> = {
@@ -103,6 +104,36 @@ export default function WalletPage() {
   const [plans, setPlans] = useState<any[]>([]);
   const [payChannel, setPayChannel] = useState<'alipay' | 'wxpay'>('alipay');
   const [redeemInput, setRedeemInput] = useState('');
+  const [pricingData, setPricingData] = useState<{
+    chatModels: { model: string; inputMultiplier: number; outputMultiplier: number; fixedCredits: number }[];
+    imageModels: { id: string; name: string; badge: string; description: string; baseCredits: number }[];
+  } | null>(null);
+  const [pricingLoading, setPricingLoading] = useState(false);
+
+  const loadPricing = useCallback(async () => {
+    if (pricingData || pricingLoading) return;
+    setPricingLoading(true);
+    try {
+      const res = await fetch('/billing/pricing');
+      if (res.ok) {
+        const data = await res.json();
+        setPricingData({
+          chatModels: Array.isArray(data.chatModels) ? data.chatModels : [],
+          imageModels: Array.isArray(data.imageModels) ? data.imageModels : [],
+        });
+      }
+    } catch {
+      /* pricing tab shows the empty state on failure */
+    } finally {
+      setPricingLoading(false);
+    }
+  }, [pricingData, pricingLoading]);
+
+  useEffect(() => {
+    if (tab === 'pricing') {
+      loadPricing();
+    }
+  }, [tab, loadPricing]);
   const [orders, setOrders] = useState<any[]>([]);
   const [referralInfo, setReferralInfo] = useState<{
     referral: any;
@@ -340,6 +371,34 @@ export default function WalletPage() {
     }
   };
 
+  /** Auto-poll the payment provider callback while the QR/order modal is open:
+   *  the user never has to come back and click "刷新状态" themselves. */
+  useEffect(() => {
+    if (!token || !paymentModal || paymentModal.status !== 'pending') return;
+    const orderId = paymentModal.order.orderId;
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/billing/orders/${encodeURIComponent(orderId)}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.order?.status === 'paid') {
+          setPaymentModal((prev) =>
+            prev && prev.order.orderId === orderId ? { ...prev, order: data.order, status: 'paid' } : prev,
+          );
+          notify('支付成功，积分已到账');
+          queryClient.invalidateQueries({ queryKey: [QueryKeys.balance] });
+          loadSummaryAndUsage();
+          loadCommerce();
+        }
+      } catch {
+        /* transient network error — keep polling */
+      }
+    }, 2500);
+    return () => clearInterval(timer);
+  }, [token, paymentModal, notify, queryClient, loadSummaryAndUsage, loadCommerce]);
+
   const sortedPlans = useMemo(() => {
     return [...plans].sort((a, b) => Number(a.sortOrder ?? 10) - Number(b.sortOrder ?? 10));
   }, [plans]);
@@ -349,6 +408,7 @@ export default function WalletPage() {
     { key: 'usage', label: '用量与账单', icon: Activity },
     { key: 'orders', label: '充值订单', icon: Receipt },
     { key: 'referral', label: '邀请返佣', icon: Gift },
+    { key: 'pricing', label: '模型价格', icon: Tag },
   ];
 
   const inviteLink = useMemo(() => {
@@ -415,7 +475,7 @@ export default function WalletPage() {
       {/* Body: Left Rail + Main Workspace */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <aside className="border-border-light bg-surface-sidebar hidden w-56 shrink-0 flex-col gap-1 border-r px-3 py-4 md:flex">
-          <div className="text-text-muted px-2.5 pb-1 text-[11px] font-medium">财务与权益</div>
+          <div className="text-text-muted px-2.5 pb-1 text-xs font-medium">财务与权益</div>
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = tab === item.key;
@@ -472,7 +532,7 @@ export default function WalletPage() {
                   <div className="text-text-primary mt-2.5 text-3xl leading-none font-semibold tabular-nums">
                     {balance === null ? '--' : balance.toLocaleString()}
                   </div>
-                  <div className="text-text-secondary mt-2 flex items-center justify-between text-[11px]">
+                  <div className="text-text-secondary mt-2 flex items-center justify-between text-xs">
                     <span>
                       {group?.expiresAt ? `会员至 ${fmtShortDate(group.expiresAt)}` : '长期有效积分'}
                     </span>
@@ -485,7 +545,7 @@ export default function WalletPage() {
                   <div className="text-text-primary mt-2.5 text-3xl leading-none font-semibold tabular-nums">
                     {summary ? summary.todaySpent.toLocaleString() : '--'}
                   </div>
-                  <div className="text-text-secondary mt-2 text-[11px]">含对话与 AI 生图实时扣费</div>
+                  <div className="text-text-secondary mt-2 text-xs">含对话与 AI 生图实时扣费</div>
                 </Panel>
 
                 <Panel>
@@ -493,7 +553,7 @@ export default function WalletPage() {
                   <div className="text-text-primary mt-2.5 text-3xl leading-none font-semibold tabular-nums">
                     {summary ? summary.monthSpent.toLocaleString() : '--'}
                   </div>
-                  <div className="text-text-secondary mt-2 text-[11px]">当月自然日累计用量</div>
+                  <div className="text-text-secondary mt-2 text-xs">当月自然日累计用量</div>
                 </Panel>
 
                 <Panel>
@@ -501,7 +561,7 @@ export default function WalletPage() {
                   <div className="text-status-success mt-2.5 text-3xl leading-none font-semibold tabular-nums">
                     +{summary ? fmtCompact(summary.totalCredited) : '--'}
                   </div>
-                  <div className="text-text-secondary mt-2 text-[11px] tabular-nums">
+                  <div className="text-text-secondary mt-2 text-xs tabular-nums">
                     精确 +{summary ? summary.totalCredited.toLocaleString() : 0} 积分
                   </div>
                 </Panel>
@@ -514,23 +574,29 @@ export default function WalletPage() {
                     title="会员套餐与积分充值"
                     description="购买即刻到账；含会员权益的套餐将自动升级等级折扣并延长有效期"
                     actions={
-                      <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5 text-xs">
-                        {(['alipay', 'wxpay'] as const).map((ch) => (
-                          <button
-                            key={ch}
-                            type="button"
-                            onClick={() => setPayChannel(ch)}
-                            className={cn(
-                              'rounded-md px-3 py-1 font-medium transition-colors',
-                              payChannel === ch
-                                ? 'bg-surface-primary text-text-primary shadow-xs'
-                                : 'text-text-secondary hover:text-text-primary',
-                            )}
-                          >
-                            {ch === 'alipay' ? '支付宝' : '微信支付'}
-                          </button>
-                        ))}
-                      </div>
+                      <>
+                        <Button size="sm" variant="outline" onClick={() => setTab('pricing')} className="gap-1.5 text-xs">
+                          <Tag className="size-3.5" />
+                          模型价格表
+                        </Button>
+                        <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5 text-xs">
+                          {(['alipay', 'wxpay'] as const).map((ch) => (
+                            <button
+                              key={ch}
+                              type="button"
+                              onClick={() => setPayChannel(ch)}
+                              className={cn(
+                                'rounded-md px-3 py-1 font-medium transition-colors',
+                                payChannel === ch
+                                  ? 'bg-surface-primary text-text-primary shadow-xs'
+                                  : 'text-text-secondary hover:text-text-primary',
+                              )}
+                            >
+                              {ch === 'alipay' ? '支付宝' : '微信支付'}
+                            </button>
+                          ))}
+                        </div>
+                      </>
                     }
                   />
 
@@ -544,9 +610,10 @@ export default function WalletPage() {
                         <Panel
                           key={p.id}
                           className={cn(
-                            'flex flex-col justify-between transition-colors',
+                            'flex cursor-pointer flex-col justify-between transition-all hover:-translate-y-0.5 hover:shadow-sm',
                             isFeatured && 'border-border-heavy',
                           )}
+                          onClick={() => openCheckout(p)}
                         >
                           <div>
                             <div className="flex items-start justify-between gap-2">
@@ -570,7 +637,7 @@ export default function WalletPage() {
                                   {fmtCurrency(p.originalPriceCny)}
                                 </span>
                               )}
-                              <span className="text-text-muted ms-auto text-[11px] tabular-nums">
+                              <span className="text-text-muted ms-auto text-xs tabular-nums">
                                 约 ¥{per10k} / 万积分
                               </span>
                             </div>
@@ -604,7 +671,10 @@ export default function WalletPage() {
                           <Button
                             className="mt-5 w-full"
                             variant={isFeatured ? 'default' : 'outline'}
-                            onClick={() => openCheckout(p)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openCheckout(p);
+                            }}
                           >
                             立即购买
                           </Button>
@@ -631,6 +701,135 @@ export default function WalletPage() {
                         立即兑换
                       </Button>
                     </form>
+                  </Panel>
+                </div>
+              )}
+
+              {/* 5. Model Pricing Tab */}
+              {tab === 'pricing' && (
+                <div className="space-y-5">
+                  <PageHeader
+                    title="模型价格表"
+                    description="对话按 Token 实扣（输入与输出分别乘倍率），生图按模型 × 比例 × 画质计费；失败任务积分自动全额退回"
+                  />
+
+                  <Panel className="bg-surface-secondary/40 border-dashed p-3.5">
+                    <div className="text-text-secondary flex items-start gap-2 text-xs leading-relaxed">
+                      <Info className="text-status-info mt-0.5 size-3.5 shrink-0" />
+                      <span>
+                        每条消息的实际扣费 = 输入 tokens × 输入倍率 + 输出 tokens × 输出倍率（或固定积分），扣费明细在
+                        <button
+                          type="button"
+                          onClick={() => setTab('usage')}
+                          className="text-text-primary mx-1 underline-offset-2 hover:underline"
+                        >
+                          用量与账单
+                        </button>
+                        中逐条可查；AI 回复末尾也会标注本次消耗。
+                      </span>
+                    </div>
+                  </Panel>
+
+                  {/* Chat models */}
+                  <Panel className="overflow-hidden p-0">
+                    <div className="border-border-light border-b px-5 py-3.5">
+                      <h3 className="text-text-primary text-sm font-semibold">对话模型 · 按 Token 计费</h3>
+                      <p className="text-text-secondary mt-0.5 text-xs">未单独配置的模型按默认倍率（1 积分 / 1K tokens）计费</p>
+                    </div>
+                    {pricingLoading && !pricingData ? (
+                      <div className="text-text-secondary flex items-center justify-center gap-2 py-10 text-sm">
+                        <Spinner className="size-4" />
+                        正在加载价格表...
+                      </div>
+                    ) : (pricingData?.chatModels.length ?? 0) === 0 ? (
+                      <EmptyState
+                        icon={Tag}
+                        title="管理员尚未发布对话模型价格"
+                        description="发布后这里会展示每个模型的输入 / 输出单价"
+                        className="py-10"
+                      />
+                    ) : (
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-start text-sm">
+                          <thead className={TABLE_HEAD_CLS}>
+                            <tr>
+                              <th className="px-4 py-3">模型</th>
+                              <th className="px-4 py-3">输入单价</th>
+                              <th className="px-4 py-3">输出单价</th>
+                              <th className="px-4 py-3">单条固定</th>
+                              <th className="px-4 py-3">参考消耗</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-border-light divide-y">
+                            {pricingData!.chatModels.map((p) => {
+                              const per1kIn = Math.round(p.inputMultiplier * 1000);
+                              const per1kOut = Math.round(p.outputMultiplier * 1000);
+                              const sample =
+                                p.fixedCredits > 0
+                                  ? `每条固定 ${p.fixedCredits} 积分`
+                                  : `1K 入 + 1K 出 ≈ ${(per1kIn + per1kOut).toLocaleString()} 积分`;
+                              return (
+                                <tr key={p.model} className="hover:bg-surface-hover transition-colors">
+                                  <td className="text-text-primary px-4 py-3 font-medium">{p.model}</td>
+                                  <td className="text-text-secondary px-4 py-3 tabular-nums">
+                                    {per1kIn.toLocaleString()} 积分 / 1K tokens
+                                  </td>
+                                  <td className="text-text-secondary px-4 py-3 tabular-nums">
+                                    {per1kOut.toLocaleString()} 积分 / 1K tokens
+                                  </td>
+                                  <td className="text-text-secondary px-4 py-3 tabular-nums">
+                                    {p.fixedCredits > 0 ? `${p.fixedCredits} 积分` : '—'}
+                                  </td>
+                                  <td className="text-text-muted px-4 py-3 text-xs tabular-nums">{sample}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </Panel>
+
+                  {/* Image models */}
+                  <Panel className="overflow-hidden p-0">
+                    <div className="border-border-light border-b px-5 py-3.5">
+                      <h3 className="text-text-primary text-sm font-semibold">生图模型 · 按张计费</h3>
+                      <p className="text-text-secondary mt-0.5 text-xs">
+                        基准 1:1（1024×1024）单张价格；横竖幅 ×1.25、其他比例 ×1.2，高清画质 ×1.5
+                      </p>
+                    </div>
+                    {(pricingData?.imageModels.length ?? 0) === 0 ? (
+                      <EmptyState
+                        icon={Sparkles}
+                        title="暂无上架的生图模型"
+                        description="管理员配置后即可在生图工作台使用"
+                        className="py-10"
+                      />
+                    ) : (
+                      <div className="grid grid-cols-1 gap-3 p-4 md:grid-cols-2 xl:grid-cols-3">
+                        {pricingData!.imageModels.map((m) => (
+                          <div
+                            key={m.id}
+                            className="border-border-light bg-surface-primary/60 flex items-center gap-3 rounded-xl border p-3"
+                          >
+                            <ModelIdentityTile id={m.id} />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center gap-2">
+                                <span className="text-text-primary truncate text-sm font-semibold">{m.name}</span>
+                                <StatusPill tone="neutral">{m.badge}</StatusPill>
+                              </div>
+                              {m.description && (
+                                <div className="text-text-secondary mt-0.5 truncate text-xs">{m.description}</div>
+                              )}
+                            </div>
+                            <div className="shrink-0 text-end">
+                              <div className="text-text-primary text-sm font-bold tabular-nums">{m.baseCredits}</div>
+                              <div className="text-text-muted text-xs">积分/张起</div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </Panel>
                 </div>
               )}
@@ -716,7 +915,7 @@ export default function WalletPage() {
                             return (
                               <tr key={idx} className="hover:bg-surface-hover transition-colors">
                                 <td className="px-4 py-3 whitespace-nowrap">
-                                  <div className="text-text-secondary text-[11px] tabular-nums">
+                                  <div className="text-text-secondary text-xs tabular-nums">
                                     {fmtDate(item.createdAt)}
                                   </div>
                                   <div className="mt-1">
@@ -725,7 +924,7 @@ export default function WalletPage() {
                                 </td>
                                 <td className="px-4 py-3">
                                   {item.model ? (
-                                    <span className="bg-surface-secondary text-text-primary rounded px-2 py-0.5 font-mono text-[11px]">
+                                    <span className="bg-surface-secondary text-text-primary rounded px-2 py-0.5 font-mono text-xs">
                                       {item.model}
                                     </span>
                                   ) : (
@@ -1118,7 +1317,7 @@ export default function WalletPage() {
                     </div>
                   </div>
                   {!paymentModal.payUrl && (
-                    <p className="text-text-muted text-[11px]">
+                    <p className="text-text-muted text-xs">
                       若站点未配置在线支付网关，可联系管理员在后台补单或使用卡密兑换
                     </p>
                   )}

@@ -146,6 +146,42 @@ async function main() {
     res.json({ ok: true, service: 'banchat-billing' });
   });
 
+  // Channel recovery loop: auto-disabled (tripped) channels get probed once a
+  // minute; a passing /models probe heals the channel (updateChannelTest clears
+  // the breaker and re-enables). Operator-disabled channels are never touched.
+  const RECOVERY_INTERVAL_MS = 60_000;
+  const recoverTimer = setInterval(async () => {
+    try {
+      const disabled = await store.listAutoDisabledChannels();
+      for (const ch of disabled) {
+        try {
+          const base = String(ch.baseUrl || '').replace(/\/+$/, '');
+          if (!base) continue;
+          const probeUrl = base.endsWith('/models') ? base : `${base}/models`;
+          const resp = await fetch(probeUrl, {
+            headers: ch.apiKey ? { Authorization: `Bearer ${ch.apiKey}` } : {},
+            signal: AbortSignal.timeout(6000),
+          });
+          const latencyMs = Date.now();
+          if (resp.ok) {
+            await store.updateChannelTest(ch.id, { ok: true, latencyMs, error: '' });
+            console.log(`[channel-recovery] Channel "${ch.name}" (${ch.id}) recovered and re-enabled`);
+          }
+        } catch (err) {
+          // Still down — stay tripped until the next probe cycle.
+          await store
+            .updateChannelTest(ch.id, { ok: false, latencyMs: 0, error: err.message || 'probe failed' })
+            .catch(() => {});
+        }
+      }
+    } catch (err) {
+      console.error('[channel-recovery] scan failed:', err?.message || err);
+    }
+  }, RECOVERY_INTERVAL_MS);
+  if (typeof recoverTimer.unref === 'function') {
+    recoverTimer.unref();
+  }
+
   app.get(
     '/billing/public-config',
     asyncHandler(async (_req, res) => {
@@ -157,6 +193,60 @@ async function main() {
         requireInviteCode: s.requireInviteCode !== false,
         landingPrompts: Array.isArray(s.landingPrompts) && s.landingPrompts.length ? s.landingPrompts : DEFAULT_LANDING_PROMPTS,
         imageTemplates: Array.isArray(s.imageTemplates) && s.imageTemplates.length ? s.imageTemplates : DEFAULT_IMAGE_TEMPLATES,
+      });
+    }),
+  );
+
+  // Public model catalog & unit prices: what the wallet pricing tab renders.
+  // Only display metadata and credit multipliers — never upstream keys.
+  app.get(
+    '/billing/pricing',
+    asyncHandler(async (_req, res) => {
+      const [chatPricing, imageModels, s] = await Promise.all([
+        store.listModelPricing(),
+        store.listImageModels({ activeOnly: true }),
+        store.getSettings(),
+      ]);
+      res.json({
+        chatModels: chatPricing.map((p) => ({
+          model: p.model,
+          inputMultiplier: Number(p.inputMultiplier ?? 1),
+          outputMultiplier: Number(p.outputMultiplier ?? 1),
+          fixedCredits: Number(p.fixedCredits ?? 0),
+        })),
+        imageModels: imageModels.map((m) => ({
+          id: m.id,
+          name: m.name,
+          badge: m.badge,
+          description: m.description,
+          baseCredits: Number(m.baseCredits || 0),
+        })),
+        // Membership gating catalog: consumers (e.g. the wallet) can mark which
+        // models need an upgraded group.
+        premiumModels:
+          s.premiumModels && typeof s.premiumModels === 'object' && !Array.isArray(s.premiumModels)
+            ? s.premiumModels
+            : {},
+      });
+    }),
+  );
+
+  // Per-message credit cost: backed by the transaction LibreChat's balance
+  // system records with the reply's messageId.
+  app.get(
+    '/billing/usage/message/:messageId',
+    requireUser,
+    asyncHandler(async (req, res) => {
+      const tx = await store.findMessageTransaction(req.userId, String(req.params.messageId || ''));
+      if (!tx) {
+        return res.json({ found: false });
+      }
+      return res.json({
+        found: true,
+        model: tx.model || '',
+        promptTokens: Number(tx.promptTokens || 0),
+        completionTokens: Number(tx.completionTokens || 0),
+        tokenCredits: Number(tx.tokenCredits || 0),
       });
     }),
   );

@@ -15,16 +15,20 @@ import {
 } from '@librechat/client';
 import {
   Activity,
+  Copy,
   Cpu,
   Gauge,
   LayoutGrid,
   List,
+  MessageSquare,
+  MoveRight,
   Network,
   Pencil,
   Plus,
   Search,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { cn } from '~/utils';
 import { ConfirmDialog, PageHeader, Panel, StatusPill, TABLE_HEAD_CLS } from './types';
@@ -40,9 +44,19 @@ function latencyTone(ch: any): StatusTone {
 
 const TYPE_META: Record<string, { label: string; tone: StatusTone }> = {
   openai: { label: 'OpenAI / NewAPI', tone: 'info' },
+  venice: { label: 'Venice AI', tone: 'warning' },
   image: { label: '生图专用', tone: 'neutral' },
   flux: { label: 'Flux / BFL', tone: 'warning' },
 };
+
+const TYPE_OPTIONS = [
+  { value: 'openai', label: 'OpenAI / NewAPI（对话+生图）' },
+  { value: 'venice', label: 'Venice AI（对话+无审查生图）' },
+  { value: 'image', label: '仅生图通道' },
+  { value: 'flux', label: 'Flux / BFL' },
+];
+
+const VENICE_BASE_URL = 'https://api.venice.ai/api/v1';
 
 function successRateLabel(ch: any) {
   const reqs = Number(ch.requestCount || 0);
@@ -50,6 +64,67 @@ function successRateLabel(ch: any) {
   if (reqs <= 0) return '暂无调用';
   const rate = Math.max(0, Math.round(((reqs - errs) / reqs) * 1000) / 10);
   return `${rate}% (${reqs}次)`;
+}
+
+type MappingRow = { from: string; to: string };
+
+type ChannelForm = {
+  id: string;
+  name: string;
+  type: string;
+  baseUrl: string;
+  apiKey: string;
+  models: string;
+  extraParams: string;
+  priority: string;
+  weight: string;
+};
+
+type DeleteTarget =
+  | { kind: 'channel'; item: any }
+  | { kind: 'pricing'; model: string }
+  | { kind: 'batch'; ids: string[] };
+
+const EMPTY_FORM: ChannelForm = {
+  id: '',
+  name: '',
+  type: 'openai',
+  baseUrl: '',
+  apiKey: '',
+  models: '',
+  extraParams: '',
+  priority: '10',
+  weight: '100',
+};
+
+function rowsFromMapping(mapping: any): MappingRow[] {
+  const entries = Object.entries(mapping || {});
+  if (entries.length === 0) return [{ from: '', to: '' }];
+  return entries.map(([from, to]) => ({ from, to: String(to) }));
+}
+
+function mappingStringFromRows(rows: MappingRow[]): string {
+  return rows
+    .filter((r) => r.from.trim() && r.to.trim())
+    .map((r) => `${r.from.trim()}=${r.to.trim()}`)
+    .join('\n');
+}
+
+function extraParamsFromChannel(ch: any): string {
+  const extra = ch?.extraParams;
+  if (!extra || typeof extra !== 'object' || Object.keys(extra).length === 0) return '';
+  try {
+    return JSON.stringify(extra, null, 0);
+  } catch {
+    return '';
+  }
+}
+
+function splitModelsList(models: string): string[] {
+  return models
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
 }
 
 export function ChannelsTab({ api, notify }: AdminTabProps) {
@@ -61,23 +136,18 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
   const [typeFilter, setTypeFilter] = useState<string>('all');
 
   const [testingId, setTestingId] = useState<string | null>(null);
+  const [batchTesting, setBatchTesting] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [priceModalOpen, setPriceModalOpen] = useState(false);
-  const [deleteTarget, setDeleteTarget] = useState<{ kind: 'channel'; item: any } | { kind: 'pricing'; model: string } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [batchText, setBatchText] = useState('');
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
 
-  const [form, setForm] = useState({
-    id: '',
-    name: '',
-    type: 'openai',
-    baseUrl: '',
-    apiKey: '',
-    models: '',
-    modelMapping: '',
-    priority: '10',
-    weight: '100',
-  });
+  const [form, setForm] = useState<ChannelForm>(EMPTY_FORM);
+  const [mappingRows, setMappingRows] = useState<MappingRow[]>([{ from: '', to: '' }]);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   const [priceForm, setPriceForm] = useState({
     model: '',
@@ -117,24 +187,13 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
   }, [channels, searchText, statusFilter, typeFilter]);
 
   const openNewChannel = () => {
-    setForm({
-      id: '',
-      name: '',
-      type: 'openai',
-      baseUrl: '',
-      apiKey: '',
-      models: '',
-      modelMapping: '',
-      priority: '10',
-      weight: '100',
-    });
+    setForm(EMPTY_FORM);
+    setMappingRows([{ from: '', to: '' }]);
+    setFetchedModels([]);
     setModalOpen(true);
   };
 
   const openEditChannel = (ch: any) => {
-    const mapStr = Object.entries(ch.modelMapping || {})
-      .map(([k, v]) => `${k}=${v}`)
-      .join('\n');
     setForm({
       id: ch.id,
       name: ch.name,
@@ -142,10 +201,12 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
       baseUrl: ch.baseUrl,
       apiKey: '',
       models: (ch.models || []).join(','),
-      modelMapping: mapStr,
+      extraParams: extraParamsFromChannel(ch),
       priority: String(ch.priority ?? 10),
       weight: String(ch.weight ?? 100),
     });
+    setMappingRows(rowsFromMapping(ch.modelMapping));
+    setFetchedModels([]);
     setModalOpen(true);
   };
 
@@ -154,7 +215,14 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     try {
       await api('/billing/admin/channels', {
         method: 'POST',
-        body: JSON.stringify({ ...form, priority: Number(form.priority), weight: Number(form.weight) }),
+        body: JSON.stringify({
+          ...form,
+          models: splitModelsList(form.models),
+          modelMapping: mappingStringFromRows(mappingRows),
+          extraParams: form.extraParams.trim(),
+          priority: Number(form.priority),
+          weight: Number(form.weight),
+        }),
       });
       notify('渠道已保存，路由策略已即时生效');
       setModalOpen(false);
@@ -162,6 +230,41 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     } catch (err: any) {
       notify(err.message, true);
     }
+  };
+
+  const handleFetchUpstreamModels = async () => {
+    if (!form.baseUrl.trim()) {
+      notify('请先填写 BaseURL', true);
+      return;
+    }
+    setFetchingModels(true);
+    try {
+      const res = await api('/billing/admin/channels/upstream-models', {
+        method: 'POST',
+        body: JSON.stringify({
+          baseUrl: form.baseUrl,
+          apiKey: form.apiKey,
+          channelId: form.id || undefined,
+        }),
+      });
+      const list = res.models || [];
+      if (!list.length) {
+        notify('上游未返回任何文本模型', true);
+      }
+      setFetchedModels(list);
+    } catch (err: any) {
+      notify(`拉取失败：${err.message}`, true);
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const toggleModelInForm = (model: string) => {
+    const current = splitModelsList(form.models);
+    const next = current.includes(model)
+      ? current.filter((m) => m !== model)
+      : [...current, model];
+    setForm({ ...form, models: next.join(',') });
   };
 
   const handleBatchImport = async () => {
@@ -200,6 +303,79 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     }
   };
 
+  const handleChatTest = async (id: string) => {
+    setTestingId(id);
+    try {
+      const res = await api(`/billing/admin/channels/${encodeURIComponent(id)}/chat-test`, {
+        method: 'POST',
+      });
+      if (res.ok) {
+        notify(`对话测试通过 · ${res.model} · ${res.latencyMs}ms${res.sample ? `：「${res.sample.slice(0, 24)}」` : ''}`);
+      } else {
+        notify(`对话测试失败：${res.error || '未知错误'}`, true);
+      }
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    } finally {
+      setTestingId(null);
+    }
+  };
+
+  const handleTestAll = async () => {
+    const targets = channels.filter((c) => c.enabled !== false);
+    if (!targets.length) {
+      notify('没有启用中的渠道', true);
+      return;
+    }
+    setBatchTesting(true);
+    let okCount = 0;
+    try {
+      for (const ch of targets) {
+        setTestingId(ch.id);
+        try {
+          const res = await api(`/billing/admin/channels/${encodeURIComponent(ch.id)}/chat-test`, {
+            method: 'POST',
+          });
+          if (res.ok) okCount += 1;
+        } catch {
+          /* keep probing the rest */
+        }
+      }
+      notify(`批量测试完成：${okCount}/${targets.length} 个渠道对话通过`, okCount < targets.length);
+      load();
+    } finally {
+      setBatchTesting(false);
+      setTestingId(null);
+    }
+  };
+
+  const handleClone = async (ch: any) => {
+    try {
+      await api('/billing/admin/channels', {
+        method: 'POST',
+        body: JSON.stringify({
+          id: '',
+          name: `${ch.name} 副本`,
+          type: ch.type || 'openai',
+          baseUrl: ch.baseUrl,
+          apiKey: '',
+          models: ch.models || [],
+          modelMapping: ch.modelMapping || {},
+          extraParams: extraParamsFromChannel(ch),
+          priority: ch.priority ?? 10,
+          weight: ch.weight ?? 100,
+          enabled: ch.enabled !== false,
+          cloneOf: ch.id,
+        }),
+      });
+      notify('渠道已复制，密钥沿用原渠道');
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    }
+  };
+
   const toggleEnabled = async (ch: any) => {
     try {
       await api('/billing/admin/channels', {
@@ -213,12 +389,90 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     }
   };
 
+  // --- Batch selection ---
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) {
+        next.delete(id);
+      } else {
+        next.add(id);
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAll = () => {
+    setSelectedIds((prev) => {
+      const allSelected = filteredChannels.every((c) => prev.has(c.id));
+      if (allSelected) {
+        return new Set();
+      }
+      return new Set(filteredChannels.map((c) => c.id));
+    });
+  };
+
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const selectedChannels = useMemo(
+    () => channels.filter((c) => selectedIds.has(c.id)),
+    [channels, selectedIds],
+  );
+
+  const batchSetEnabled = async (enabled: boolean) => {
+    const results = await Promise.allSettled(
+      selectedChannels.map((ch) =>
+        api('/billing/admin/channels', {
+          method: 'POST',
+          body: JSON.stringify({ ...ch, enabled }),
+        }),
+      ),
+    );
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    notify(`已${enabled ? '启用' : '禁用'} ${ok}/${selectedChannels.length} 个渠道`, ok < selectedChannels.length);
+    clearSelection();
+    load();
+  };
+
+  const batchTest = async () => {
+    setBatchTesting(true);
+    let okCount = 0;
+    try {
+      for (const ch of selectedChannels) {
+        setTestingId(ch.id);
+        try {
+          const res = await api(`/billing/admin/channels/${encodeURIComponent(ch.id)}/test`, {
+            method: 'POST',
+          });
+          if (res.ok) okCount += 1;
+        } catch {
+          /* keep probing */
+        }
+      }
+      notify(`批量测速完成：${okCount}/${selectedChannels.length} 个渠道连通`, okCount < selectedChannels.length);
+      clearSelection();
+      load();
+    } finally {
+      setBatchTesting(false);
+      setTestingId(null);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     try {
       if (deleteTarget.kind === 'channel') {
         await api(`/billing/admin/channels/${encodeURIComponent(deleteTarget.item.id)}`, { method: 'DELETE' });
         notify('渠道已删除');
+      } else if (deleteTarget.kind === 'batch') {
+        const results = await Promise.allSettled(
+          deleteTarget.ids.map((id) =>
+            api(`/billing/admin/channels/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+          ),
+        );
+        const ok = results.filter((r) => r.status === 'fulfilled').length;
+        notify(`已删除 ${ok}/${deleteTarget.ids.length} 个渠道`);
+        clearSelection();
       } else {
         await api(`/billing/admin/pricing/${encodeURIComponent(deleteTarget.model)}`, { method: 'DELETE' });
         notify('计费规则已删除');
@@ -230,11 +484,21 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     }
   };
 
+  const renderSelectionBox = (id: string) => (
+    <input
+      type="checkbox"
+      checked={selectedIds.has(id)}
+      onChange={() => toggleSelect(id)}
+      aria-label={`选择渠道 ${id}`}
+      className="border-border-medium size-3.5 shrink-0 cursor-pointer rounded"
+    />
+  );
+
   return (
     <div className="space-y-5">
       <PageHeader
         title="渠道池与模型计费"
-        description="支持优先级分层 + 权重负载均衡、模型别名重定向及上游成本配置"
+        description="支持优先级分层 + 权重负载均衡、模型别名重定向、Venice 无审查上游及成本配置"
         actions={
           <>
             <div className="border-border-light bg-surface-secondary inline-flex rounded-lg border p-0.5">
@@ -265,6 +529,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                 列表
               </button>
             </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={batchTesting}
+              onClick={handleTestAll}
+              className="gap-1.5 text-xs"
+            >
+              <Activity className={cn('size-3.5', batchTesting && 'animate-pulse')} />
+              批量对话测试
+            </Button>
             <Button size="sm" variant="outline" onClick={() => setBatchOpen(true)} className="gap-1.5 text-xs">
               <Upload className="size-3.5" />
               批量导入
@@ -305,12 +579,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
             onChange={setTypeFilter}
             variant="compact"
             ariaLabel="筛选渠道类型"
-            options={[
-              { value: 'all', label: '全部类型' },
-              { value: 'openai', label: 'OpenAI / NewAPI' },
-              { value: 'image', label: '仅生图通道' },
-              { value: 'flux', label: 'Flux / BFL' },
-            ]}
+            options={[{ value: 'all', label: '全部类型' }, ...TYPE_OPTIONS]}
           />
         </div>
         <div className="text-text-secondary flex items-center gap-3 text-xs tabular-nums">
@@ -319,10 +588,42 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
           </span>
           <span className="text-border-medium">|</span>
           <span>
-            启用中 <strong className="text-status-success font-semibold">{channels.filter((c) => c.enabled !== false).length}</strong>
+            启用中{' '}
+            <strong className="text-status-success font-semibold">
+              {channels.filter((c) => c.enabled !== false).length}
+            </strong>
           </span>
         </div>
       </Panel>
+
+      {/* Batch Selection Toolbar */}
+      {selectedIds.size > 0 && (
+        <Panel className="flex flex-wrap items-center gap-2 border-dashed p-3">
+          <span className="text-text-secondary text-xs">已选 {selectedIds.size} 个渠道</span>
+          <div className="flex-1" />
+          <Button size="xs" variant="outline" disabled={batchTesting} onClick={() => batchSetEnabled(true)}>
+            批量启用
+          </Button>
+          <Button size="xs" variant="outline" disabled={batchTesting} onClick={() => batchSetEnabled(false)}>
+            批量禁用
+          </Button>
+          <Button size="xs" variant="outline" disabled={batchTesting} onClick={batchTest}>
+            <Gauge className={cn('size-3', batchTesting && 'animate-spin')} />
+            批量测速
+          </Button>
+          <Button
+            size="xs"
+            variant="destructive-soft"
+            onClick={() => setDeleteTarget({ kind: 'batch', ids: Array.from(selectedIds) })}
+          >
+            批量删除
+          </Button>
+          <Button size="xs" variant="ghost" onClick={clearSelection}>
+            <X className="size-3" />
+            取消选择
+          </Button>
+        </Panel>
+      )}
 
       {/* Channel List */}
       {viewMode === 'card' ? (
@@ -331,7 +632,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
             <EmptyState
               icon={Network}
               title="暂无匹配渠道"
-              description="点击右上角「新增渠道」接入 OpenAI / NewAPI 兼容上游"
+              description="点击右上角「新增渠道」接入 OpenAI / NewAPI / Venice 兼容上游"
               action={
                 <Button size="sm" onClick={openNewChannel}>
                   新增渠道
@@ -350,6 +651,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                   <div>
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-center gap-2.5">
+                        {renderSelectionBox(ch.id)}
                         <div className="bg-surface-secondary text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg">
                           <Cpu className="size-4" />
                         </div>
@@ -365,7 +667,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          title="测速"
+                          title="测速（/models）"
                           disabled={testingId === ch.id}
                           onClick={() => handleTest(ch.id)}
                         >
@@ -374,9 +676,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                         <Button
                           size="icon-sm"
                           variant="ghost"
-                          title="编辑"
-                          onClick={() => openEditChannel(ch)}
+                          title="对话测试（真实补全）"
+                          disabled={testingId === ch.id}
+                          onClick={() => handleChatTest(ch.id)}
                         >
+                          <MessageSquare className={cn('size-3.5', testingId === ch.id && 'animate-pulse')} />
+                        </Button>
+                        <Button size="icon-sm" variant="ghost" title="复制渠道" onClick={() => handleClone(ch)}>
+                          <Copy className="size-3.5" />
+                        </Button>
+                        <Button size="icon-sm" variant="ghost" title="编辑" onClick={() => openEditChannel(ch)}>
                           <Pencil className="size-3.5" />
                         </Button>
                         <Button
@@ -417,9 +726,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                   <div className="border-border-light mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-[11px]">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <StatusPill tone={typeMeta.tone}>{typeMeta.label}</StatusPill>
+                      {ch.autoDisabled === true && ch.enabled === false && (
+                        <StatusPill tone="error">已熔断 · 每分钟自动探活</StatusPill>
+                      )}
+                      {ch.consecutiveFailures > 0 && ch.autoDisabled !== true && (
+                        <StatusPill tone="warning">连续失败 {ch.consecutiveFailures}/5</StatusPill>
+                      )}
                       {redirectKeys.length > 0 && (
                         <StatusPill tone="info">重定向 {redirectKeys.length}</StatusPill>
                       )}
+                      {ch.dialect === 'venice' && <StatusPill tone="warning">原生生图</StatusPill>}
                       {boundList.length === 0 ? (
                         <span className="text-text-secondary">自动拉取全部</span>
                       ) : (
@@ -446,6 +762,15 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
             <table className="w-full text-start text-xs">
               <thead className={TABLE_HEAD_CLS}>
                 <tr>
+                  <th className="w-8 px-3 py-3">
+                    <input
+                      type="checkbox"
+                      checked={filteredChannels.length > 0 && filteredChannels.every((c) => selectedIds.has(c.id))}
+                      onChange={toggleSelectAll}
+                      aria-label="全选渠道"
+                      className="border-border-medium size-3.5 cursor-pointer rounded"
+                    />
+                  </th>
                   <th className="px-4 py-3">渠道名称</th>
                   <th className="px-4 py-3">类型 / 上游地址</th>
                   <th className="px-4 py-3">模型 / 重定向</th>
@@ -460,12 +785,19 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                   const meta = TYPE_META[ch.type || 'openai'] || TYPE_META.openai;
                   return (
                     <tr key={ch.id} className="hover:bg-surface-hover transition-colors">
+                      <td className="px-3 py-3">{renderSelectionBox(ch.id)}</td>
                       <td className="px-4 py-3">
                         <div className="text-text-primary font-semibold">{ch.name}</div>
                         <div className="text-text-secondary font-mono text-[11px]">{ch.apiKeyMasked || '无密钥'}</div>
                       </td>
                       <td className="px-4 py-3">
                         <StatusPill tone={meta.tone}>{meta.label}</StatusPill>
+                        {ch.autoDisabled === true && ch.enabled === false && (
+                          <StatusPill tone="error">已熔断</StatusPill>
+                        )}
+                        {ch.consecutiveFailures > 0 && ch.autoDisabled !== true && (
+                          <StatusPill tone="warning">失败 {ch.consecutiveFailures}/5</StatusPill>
+                        )}
                         <div className="text-text-secondary mt-1 max-w-[240px] truncate font-mono">{ch.baseUrl}</div>
                       </td>
                       <td className="text-text-secondary max-w-[220px] truncate px-4 py-3">
@@ -501,8 +833,20 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                             disabled={testingId === ch.id}
                             onClick={() => handleTest(ch.id)}
                           >
-                            <Activity className="size-3" />
+                            <Gauge className="size-3" />
                             测速
+                          </Button>
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={testingId === ch.id}
+                            onClick={() => handleChatTest(ch.id)}
+                          >
+                            <MessageSquare className="size-3" />
+                            对话
+                          </Button>
+                          <Button size="icon-sm" variant="ghost" title="复制渠道" onClick={() => handleClone(ch)}>
+                            <Copy className="size-3.5" />
                           </Button>
                           <Button size="icon-sm" variant="ghost" onClick={() => openEditChannel(ch)}>
                             <Pencil className="size-3.5" />
@@ -521,7 +865,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                 })}
                 {filteredChannels.length === 0 && (
                   <tr>
-                    <td colSpan={7}>
+                    <td colSpan={8}>
                       <EmptyState icon={Network} title="暂无匹配渠道" />
                     </td>
                   </tr>
@@ -603,10 +947,12 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
 
       {/* Add/Edit Channel Modal */}
       <OGDialog open={modalOpen} onOpenChange={setModalOpen}>
-        <OGDialogContent className="w-11/12 max-w-lg p-5">
+        <OGDialogContent className="w-11/12 max-w-xl p-5">
           <OGDialogHeader>
             <OGDialogTitle>{form.id ? '编辑上游渠道' : '新增上游渠道'}</OGDialogTitle>
-            <OGDialogDescription>配置兼容 OpenAI/NewAPI 的节点地址、密钥与模型路由映射</OGDialogDescription>
+            <OGDialogDescription>
+              配置兼容 OpenAI / NewAPI / Venice 的节点地址、密钥与模型路由映射
+            </OGDialogDescription>
           </OGDialogHeader>
           <form onSubmit={handleSaveChannel} autoComplete="off" className="mt-3 space-y-3 text-xs">
             <div className="grid grid-cols-2 gap-3">
@@ -616,7 +962,7 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                   name="channel_name"
                   autoComplete="off"
                   required
-                  placeholder="例如：主站 NewAPI"
+                  placeholder="例如：Venice 官方"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                 />
@@ -625,17 +971,27 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                 <label className="text-text-secondary mb-1 block">渠道类型</label>
                 <Dropdown
                   value={form.type}
-                  onChange={(val) => setForm({ ...form, type: val })}
+                  onChange={(val) =>
+                    setForm((f) => ({
+                      ...f,
+                      type: val,
+                      baseUrl: f.baseUrl || (val === 'venice' ? VENICE_BASE_URL : f.baseUrl),
+                    }))
+                  }
                   variant="field"
                   ariaLabel="选择渠道类型"
-                  options={[
-                    { value: 'openai', label: 'OpenAI / NewAPI（对话+生图）' },
-                    { value: 'image', label: '仅生图通道' },
-                    { value: 'flux', label: 'Flux / BFL' },
-                  ]}
+                  options={TYPE_OPTIONS}
                 />
               </div>
             </div>
+            {form.type === 'venice' && (
+              <div className="border-border-light bg-surface-secondary/50 text-text-secondary rounded-lg border px-3 py-2 leading-relaxed">
+                Venice 渠道：对话走 OpenAI 兼容端点；生图走原生
+                <code className="text-text-primary mx-1 font-mono">/image/generate</code>
+                （默认关闭 safe_mode，支持 negative_prompt / seed / cfg_scale，可在下方扩展参数覆盖）。
+                BaseURL 填 <code className="text-text-primary font-mono">{VENICE_BASE_URL}</code>，模型请用「获取模型」按钮拉取后手动勾选（上游会混入生图模型）。
+              </div>
+            )}
             <div>
               <label className="text-text-secondary mb-1 block">BaseURL（包含 /v1）</label>
               <Input
@@ -659,7 +1015,20 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
               />
             </div>
             <div>
-              <label className="text-text-secondary mb-1 block">绑定模型（英文逗号分隔；留空自动拉取全部）</label>
+              <div className="mb-1 flex items-center justify-between">
+                <label className="text-text-secondary block">绑定模型（留空自动拉取全部）</label>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={fetchingModels}
+                  onClick={handleFetchUpstreamModels}
+                  className="gap-1"
+                >
+                  <Gauge className={cn('size-3', fetchingModels && 'animate-spin')} />
+                  获取模型列表
+                </Button>
+              </div>
               <Input
                 name="channel_models"
                 autoComplete="off"
@@ -667,15 +1036,90 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                 value={form.models}
                 onChange={(e) => setForm({ ...form, models: e.target.value })}
               />
+              {fetchedModels.length > 0 && (
+                <div className="border-border-light bg-surface-secondary/40 mt-1.5 flex max-h-28 flex-wrap gap-1 overflow-y-auto rounded-lg border p-2">
+                  {fetchedModels.map((m) => {
+                    const bound = splitModelsList(form.models).includes(m);
+                    return (
+                      <button
+                        type="button"
+                        key={m}
+                        onClick={() => toggleModelInForm(m)}
+                        className={cn(
+                          'rounded border px-1.5 py-0.5 font-mono text-[10px] transition-colors',
+                          bound
+                            ? 'border-border-medium bg-surface-primary text-text-primary'
+                            : 'border-transparent text-text-secondary hover:bg-surface-hover',
+                        )}
+                      >
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
             <div>
-              <label className="text-text-secondary mb-1 block">模型重定向映射（对外名称=上游真实名，每行一条）</label>
+              <label className="text-text-secondary mb-1 block">模型重定向映射（对外名称 → 上游真实名称）</label>
+              <div className="space-y-1.5">
+                {mappingRows.map((row, idx) => (
+                  <div key={idx} className="flex items-center gap-1.5">
+                    <Input
+                      value={row.from}
+                      placeholder="对外名称，如 banchat-pro"
+                      className="h-8 flex-1 font-mono"
+                      onChange={(e) =>
+                        setMappingRows((rows) =>
+                          rows.map((r, i) => (i === idx ? { ...r, from: e.target.value } : r)),
+                        )
+                      }
+                    />
+                    <MoveRight className="text-text-tertiary size-3.5 shrink-0" />
+                    <Input
+                      value={row.to}
+                      placeholder="上游真实名称"
+                      className="h-8 flex-1 font-mono"
+                      onChange={(e) =>
+                        setMappingRows((rows) =>
+                          rows.map((r, i) => (i === idx ? { ...r, to: e.target.value } : r)),
+                        )
+                      }
+                    />
+                    <Button
+                      type="button"
+                      size="icon-sm"
+                      variant="ghost"
+                      title="移除此映射"
+                      onClick={() =>
+                        setMappingRows((rows) =>
+                          rows.length > 1 ? rows.filter((_, i) => i !== idx) : [{ from: '', to: '' }],
+                        )
+                      }
+                    >
+                      <X className="size-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                className="mt-1.5 gap-1"
+                onClick={() => setMappingRows((rows) => [...rows, { from: '', to: '' }])}
+              >
+                <Plus className="size-3" />
+                添加映射
+              </Button>
+            </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">上游扩展参数（JSON，可选）</label>
               <Textarea
-                rows={3}
+                rows={2}
                 variant="code"
-                value={form.modelMapping}
-                onChange={(e) => setForm({ ...form, modelMapping: e.target.value })}
-                placeholder={'banchat-pro=claude-3-7-sonnet-20250219\nbanchat-fast=gpt-4o-mini'}
+                value={form.extraParams}
+                onChange={(e) => setForm({ ...form, extraParams: e.target.value })}
+                placeholder={'例如 {"moderation":"low"}，生图请求会合并这些参数'}
               />
             </div>
             <div className="grid grid-cols-2 gap-3">
@@ -829,11 +1273,19 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
       <ConfirmDialog
         open={Boolean(deleteTarget)}
         destructive
-        title={deleteTarget?.kind === 'channel' ? '删除上游渠道' : '删除模型计费规则'}
+        title={
+          deleteTarget?.kind === 'channel'
+            ? '删除上游渠道'
+            : deleteTarget?.kind === 'batch'
+              ? `批量删除 ${deleteTarget.ids.length} 个渠道`
+              : '删除模型计费规则'
+        }
         description={
           deleteTarget?.kind === 'channel'
             ? `确认删除渠道「${deleteTarget.item.name}」？删除后该节点将立即停止服务。`
-            : `确认移除模型「${deleteTarget?.model}」的倍率配置？`
+            : deleteTarget?.kind === 'batch'
+              ? '确认批量删除所选渠道？删除后立即停止服务且不可恢复。'
+              : `确认移除模型「${deleteTarget?.model}」的倍率配置？`
         }
         confirmLabel="确认删除"
         onConfirm={confirmDelete}

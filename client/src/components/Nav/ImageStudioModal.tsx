@@ -5,6 +5,9 @@ import { Button, OGDialog, OGDialogContent, OGDialogHeader, OGDialogTitle } from
 import { Copy, Download, Loader2, Maximize2, RefreshCw, Sparkles, Trash2, X } from 'lucide-react';
 import type { RefObject } from 'react';
 import { useAuthContext } from '~/hooks/AuthContext';
+import { cn } from '~/utils';
+import { StatusPill } from '~/components/Admin/types';
+import { ModelIdentityTile } from '~/components/Studio/modelIdentity';
 
 type ImageModel = {
   id: string;
@@ -234,7 +237,7 @@ export function ImageStudioModal({
       <OGDialogContent className="flex h-[85vh] w-11/12 max-w-5xl flex-col overflow-hidden shadow-2xl">
         <OGDialogHeader className="shrink-0">
           <OGDialogTitle className="flex items-center gap-2">
-            <Sparkles className="h-4 w-4 text-amber-500" />
+            <Sparkles className="text-status-warning h-4 w-4" />
             AI 生图工作台
           </OGDialogTitle>
         </OGDialogHeader>
@@ -254,7 +257,7 @@ export function ImageStudioModal({
                       key={tpl.label}
                       type="button"
                       onClick={() => setPrompt(tpl.prompt)}
-                      className="bg-surface-secondary text-text-secondary hover:text-text-primary rounded px-1.5 py-0.5 text-[10px]"
+                      className="bg-surface-secondary text-text-secondary hover:text-text-primary rounded px-1.5 py-0.5 text-xs"
                     >
                       {tpl.label}
                     </button>
@@ -266,7 +269,7 @@ export function ImageStudioModal({
                 value={prompt}
                 onChange={(e) => setPrompt(e.target.value)}
                 placeholder="描述你想生成的画面，或点击右上角一键套用商业模板..."
-                className="bg-surface-secondary border-border-light text-text-primary w-full resize-none rounded-xl border p-3 text-sm outline-none focus:ring-1 focus:ring-blue-500"
+                className="bg-surface-secondary border-border-light text-text-primary w-full resize-none rounded-xl border p-3 text-sm outline-none focus:ring-1 focus:ring-border-heavy"
               />
             </div>
 
@@ -277,7 +280,7 @@ export function ImageStudioModal({
                 value={referenceImage}
                 onChange={(e) => setReferenceImage(e.target.value)}
                 placeholder="https://... (留空为纯文生图)"
-                className="bg-surface-secondary border-border-light text-text-primary w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-blue-500"
+                className="bg-surface-secondary border-border-light text-text-primary w-full rounded-lg border px-2.5 py-1.5 text-xs outline-none focus:ring-1 focus:ring-border-heavy"
               />
             </div>
 
@@ -293,7 +296,7 @@ export function ImageStudioModal({
                       onClick={() => setStyle(active ? '' : s.value)}
                       className={`rounded-full border px-2.5 py-1 text-xs transition-colors ${
                         active
-                          ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                          ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
                           : 'border-border-light text-text-secondary hover:bg-surface-hover'
                       }`}
                     >
@@ -306,9 +309,9 @@ export function ImageStudioModal({
 
             <div>
               <label className="text-text-secondary mb-1.5 block text-xs font-medium">选择模型</label>
-              <div className="grid grid-cols-2 gap-2">
+              <div className="space-y-2">
                 {models.length === 0 && (
-                  <div className="text-text-secondary border-border-light bg-surface-secondary col-span-2 rounded-lg border border-dashed p-4 text-center text-xs">
+                  <div className="text-text-secondary border-border-light bg-surface-secondary rounded-lg border border-dashed p-4 text-center text-xs">
                     管理员尚未配置生图模型
                   </div>
                 )}
@@ -319,21 +322,23 @@ export function ImageStudioModal({
                       key={m.id}
                       type="button"
                       onClick={() => setModelId(m.id)}
-                      className={`rounded-xl border p-2.5 text-left transition-all ${
+                      className={cn(
+                        'flex w-full items-center gap-2.5 rounded-xl border p-2.5 text-left transition-all',
                         active
-                          ? 'border-blue-500 bg-blue-500/10'
-                          : 'border-border-light hover:bg-surface-hover'
-                      }`}
+                          ? 'border-border-heavy bg-surface-primary shadow-md'
+                          : 'border-border-light bg-surface-primary/60 hover:border-border-medium hover:bg-surface-hover',
+                      )}
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="text-text-primary text-xs font-semibold">{m.name}</span>
-                        <span className="bg-surface-secondary text-text-secondary rounded px-1.5 py-0.5 text-[10px]">
-                          {m.badge}
-                        </span>
-                      </div>
-                      <div className="text-text-secondary mt-1 line-clamp-1 text-[11px]">{m.description}</div>
-                      <div className="mt-1 text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                        {m.baseCredits} 积分起
+                      <ModelIdentityTile id={m.id} size="sm" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-text-primary truncate text-xs font-semibold">{m.name}</span>
+                          <StatusPill tone={active ? 'info' : 'neutral'}>{m.badge}</StatusPill>
+                        </div>
+                        <div className="text-text-secondary mt-0.5 flex items-center justify-between text-xs">
+                          <span className="truncate">{m.description}</span>
+                          <span className="text-text-muted ms-2 shrink-0 tabular-nums">{m.baseCredits} 起</span>
+                        </div>
                       </div>
                     </button>
                   );
@@ -351,12 +356,12 @@ export function ImageStudioModal({
                     onClick={() => setSize(r.id)}
                     className={`rounded-lg border py-1.5 text-center text-xs transition-colors ${
                       size === r.id
-                        ? 'border-blue-500 bg-blue-500/10 font-medium text-blue-600 dark:text-blue-400'
+                        ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
                         : 'border-border-light text-text-secondary hover:bg-surface-hover'
                     }`}
                   >
                     <div>{r.label}</div>
-                    <div className="text-[10px] opacity-75">{r.desc}</div>
+                    <div className="text-xs opacity-75">{r.desc}</div>
                   </button>
                 ))}
               </div>
@@ -373,7 +378,7 @@ export function ImageStudioModal({
                       onClick={() => setQuality(q)}
                       className={`flex-1 rounded-lg border py-1.5 text-xs ${
                         quality === q
-                          ? 'border-blue-500 bg-blue-500/10 font-medium text-blue-600 dark:text-blue-400'
+                          ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
                           : 'border-border-light text-text-secondary hover:bg-surface-hover'
                       }`}
                     >
@@ -392,7 +397,7 @@ export function ImageStudioModal({
                       onClick={() => setCount(n)}
                       className={`flex-1 rounded-lg border py-1.5 text-xs ${
                         count === n
-                          ? 'border-blue-500 bg-blue-500/10 font-medium text-blue-600 dark:text-blue-400'
+                          ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
                           : 'border-border-light text-text-secondary hover:bg-surface-hover'
                       }`}
                     >
@@ -403,7 +408,7 @@ export function ImageStudioModal({
               </div>
             </div>
 
-            {errorMsg && <p className="text-xs text-red-600 dark:text-red-400">{errorMsg}</p>}
+            {errorMsg && <p className="text-status-error text-xs">{errorMsg}</p>}
 
             <Button type="submit" disabled={submitting || !prompt.trim()} className="mt-auto w-full py-2.5">
               {submitting ? '提交中...' : `立即生成 · 预扣 ${estimatedCost} 积分`}
@@ -436,7 +441,7 @@ export function ImageStudioModal({
                     <div className="mb-2 flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <p className="text-text-primary line-clamp-2 text-xs font-medium">{task.prompt}</p>
-                        <div className="text-text-secondary mt-1 flex flex-wrap gap-2 text-[11px]">
+                        <div className="text-text-secondary mt-1 flex flex-wrap gap-2 text-xs">
                           <span>{task.modelId}</span>
                           <span>·</span>
                           <span>{task.size}</span>
@@ -457,7 +462,7 @@ export function ImageStudioModal({
                           type="button"
                           title="删除"
                           onClick={() => handleDelete(task.taskId)}
-                          className="text-text-secondary hover:bg-surface-hover rounded p-1 text-xs hover:text-red-500"
+                          className="text-text-secondary hover:bg-surface-hover rounded p-1 text-xs hover:text-status-error"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -465,14 +470,14 @@ export function ImageStudioModal({
                     </div>
 
                     {task.status === 'processing' && (
-                      <div className="bg-surface-secondary flex h-36 items-center justify-center gap-2 rounded-lg text-xs text-blue-500">
+                      <div className="bg-surface-secondary flex h-36 items-center justify-center gap-2 rounded-lg text-xs text-status-info">
                         <Loader2 className="h-4 w-4 animate-spin" />
                         正在云端绘制中，请稍候...
                       </div>
                     )}
 
                     {task.status === 'failed' && (
-                      <div className="rounded-lg bg-red-500/10 p-2.5 text-xs text-red-500">
+                      <div className="bg-status-error-subtle text-status-error rounded-lg p-2.5 text-xs">
                         生成失败：{task.error || '未知错误'}（积分已自动退回）
                       </div>
                     )}

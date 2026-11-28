@@ -10,11 +10,13 @@ import {
   OGDialogFooter,
   OGDialogHeader,
   OGDialogTitle,
+  Spinner,
   Switch,
   Textarea,
 } from '@librechat/client';
 import {
   ArrowRight,
+  ChevronDown,
   Copy,
   Download,
   Image as ImageIcon,
@@ -27,6 +29,7 @@ import {
   Ticket,
   Trash2,
 } from 'lucide-react';
+import { cn } from '~/utils';
 import {
   ConfirmDialog,
   fmtCurrency,
@@ -38,27 +41,41 @@ import {
   StatusPill,
   TABLE_HEAD_CLS,
 } from './types';
+import { ModelIdentityTile } from '~/components/Studio/modelIdentity';
 import type { AdminTabProps } from './types';
+
+const EMPTY_IMAGE_MODEL = {
+  id: '',
+  name: '',
+  badge: '通用',
+  baseCredits: '20',
+  description: '',
+  channelId: '',
+  upstreamModel: '',
+  upstreamUrl: '',
+  dialect: 'auto',
+  extraParams: '',
+  apiKey: '',
+};
 
 export function ImageModelsTab({ api, notify }: AdminTabProps) {
   const [models, setModels] = useState<any[]>([]);
+  const [channels, setChannels] = useState<any[]>([]);
   const [modalOpen, setModalOpen] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
-  const [form, setForm] = useState({
-    id: '',
-    name: '',
-    badge: '通用',
-    baseCredits: '20',
-    description: '',
-    upstreamModel: '',
-    upstreamUrl: '',
-    apiKey: '',
-  });
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [upstreamOptions, setUpstreamOptions] = useState<string[]>([]);
+  const [fetchingUpstream, setFetchingUpstream] = useState(false);
+  const [form, setForm] = useState(EMPTY_IMAGE_MODEL);
 
   const load = useCallback(async () => {
     try {
-      const data = await api('/billing/admin/image-models');
-      setModels(data.models || []);
+      const [mRes, cRes] = await Promise.all([
+        api('/billing/admin/image-models'),
+        api('/billing/admin/channels'),
+      ]);
+      setModels(mRes.models || []);
+      setChannels(cRes.channels || []);
     } catch (e: any) {
       notify(e.message, true);
     }
@@ -67,6 +84,79 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
   useEffect(() => {
     load();
   }, [load]);
+
+  const openNew = () => {
+    setForm(EMPTY_IMAGE_MODEL);
+    setUpstreamOptions([]);
+    setAdvancedOpen(false);
+    setModalOpen(true);
+  };
+
+  const openEdit = (m: any) => {
+    setForm({
+      id: m.id,
+      name: m.name,
+      badge: m.badge || '',
+      baseCredits: String(m.baseCredits),
+      description: m.description || '',
+      channelId: m.channelId || '',
+      upstreamModel: m.upstreamModel || '',
+      upstreamUrl: m.upstreamUrl || '',
+      dialect: m.dialect || 'auto',
+      extraParams:
+        m.extraParams && typeof m.extraParams === 'object' && Object.keys(m.extraParams).length > 0
+          ? JSON.stringify(m.extraParams)
+          : '',
+      apiKey: '',
+    });
+    setUpstreamOptions(m.upstreamModel ? [m.upstreamModel] : []);
+    setAdvancedOpen(Boolean(m.upstreamUrl));
+    setModalOpen(true);
+  };
+
+  /** NewAPI-style: pick a channel first, then pull the image models it serves. */
+  const handlePickChannel = async (channelId: string) => {
+    setForm((f) => ({ ...f, channelId, upstreamModel: '' }));
+    if (!channelId) {
+      setUpstreamOptions([]);
+      return;
+    }
+    setFetchingUpstream(true);
+    try {
+      const res = await api('/billing/admin/channels/upstream-models', {
+        method: 'POST',
+        body: JSON.stringify({ channelId, kind: 'image' }),
+      });
+      const list: string[] = res.models || [];
+      setUpstreamOptions(list);
+      if (list.length === 0) {
+        notify('该渠道未返回生图模型，可手动填写上游模型名');
+      }
+    } catch (err: any) {
+      notify(`拉取模型失败：${err.message}`, true);
+    } finally {
+      setFetchingUpstream(false);
+    }
+  };
+
+  const handlePickUpstream = (model: string) => {
+    setForm((f) => ({
+      ...f,
+      upstreamModel: model,
+      id: f.id || model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, ''),
+      name: f.name || model,
+    }));
+  };
+
+  const channelOptions = [
+    { value: '', label: '自动匹配渠道池（按模型名路由）' },
+    ...channels.map((c) => ({
+      value: c.id,
+      label: `${c.name} · ${c.baseUrl.replace(/^https?:\/\//, '').slice(0, 32)}`,
+    })),
+  ];
+
+  const channelNameOf = (id: string) => channels.find((c) => c.id === id)?.name || '';
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -87,25 +177,9 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
     <div className="space-y-5">
       <PageHeader
         title="生图模型管理"
-        description="配置对外展示的模型名称、单张积分及上游真实模型重定向"
+        description="从渠道选取生图模型上架销售：选择渠道拉取模型 → 设置对外名称与单张积分"
         actions={
-          <Button
-            size="sm"
-            onClick={() => {
-              setForm({
-                id: '',
-                name: '',
-                badge: '通用',
-                baseCredits: '20',
-                description: '',
-                upstreamModel: '',
-                upstreamUrl: '',
-                apiKey: '',
-              });
-              setModalOpen(true);
-            }}
-            className="gap-1.5 text-xs"
-          >
+          <Button size="sm" onClick={openNew} className="gap-1.5 text-xs">
             <Plus className="size-3.5" />
             新增模型
           </Button>
@@ -130,9 +204,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                 <tr key={m.id} className="hover:bg-surface-hover transition-colors">
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
-                      <span className="bg-surface-secondary text-text-primary flex size-7 shrink-0 items-center justify-center rounded-lg">
-                        <ImageIcon className="size-3.5" />
-                      </span>
+                      <ModelIdentityTile id={m.id} size="sm" className="rounded-lg" />
                       <div>
                         <div className="flex items-center gap-2">
                           <span className="text-text-primary font-semibold">{m.name}</span>
@@ -150,15 +222,24 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                   <td className="px-4 py-3 font-semibold tabular-nums">
                     <StatusPill tone="warning">{m.baseCredits} 积分</StatusPill>
                   </td>
-                  <td className="px-4 py-3 text-[11px]">
-                    <div className="text-text-secondary flex items-center gap-1.5">
-                      <span>{m.upstreamUrl || '自动匹配渠道池'}</span>
+                  <td className="px-4 py-3">
+                    <div className="text-text-secondary flex flex-wrap items-center gap-1.5">
+                      {m.channelId ? (
+                        <StatusPill tone="info">
+                          {channelNameOf(m.channelId) || m.channelId}
+                        </StatusPill>
+                      ) : m.upstreamUrl ? (
+                        <span className="max-w-[160px] truncate">{m.upstreamUrl}</span>
+                      ) : (
+                        <span>渠道池自动匹配</span>
+                      )}
                       {m.upstreamModel && (
                         <>
                           <ArrowRight className="size-3 shrink-0" />
                           <StatusPill tone="neutral">{m.upstreamModel}</StatusPill>
                         </>
                       )}
+                      {m.dialect === 'venice' && <StatusPill tone="warning">Venice 原生</StatusPill>}
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -179,19 +260,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                       <Button
                         size="icon-sm"
                         variant="ghost"
-                        onClick={() => {
-                          setForm({
-                            id: m.id,
-                            name: m.name,
-                            badge: m.badge || '',
-                            baseCredits: String(m.baseCredits),
-                            description: m.description || '',
-                            upstreamModel: m.upstreamModel || '',
-                            upstreamUrl: m.upstreamUrl || '',
-                            apiKey: '',
-                          });
-                          setModalOpen(true);
-                        }}
+                        onClick={() => openEdit(m)}
                       >
                         <Pencil className="size-3.5" />
                       </Button>
@@ -215,19 +284,73 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
       </Panel>
 
       <OGDialog open={modalOpen} onOpenChange={setModalOpen}>
-        <OGDialogContent className="w-11/12 max-w-lg p-5">
+        <OGDialogContent className="w-11/12 max-w-xl p-5">
           <OGDialogHeader>
             <OGDialogTitle>配置生图模型</OGDialogTitle>
           </OGDialogHeader>
           <form onSubmit={handleSave} autoComplete="off" className="mt-3 space-y-3 text-xs">
+            <div className="border-border-light bg-surface-secondary/40 space-y-3 rounded-xl border p-3">
+              <div className="text-text-primary text-xs font-semibold">第一步 · 选择上游渠道</div>
+              <Dropdown
+                value={form.channelId}
+                onChange={(val) => handlePickChannel(val)}
+                variant="field"
+                ariaLabel="选择上游渠道"
+                options={channelOptions}
+              />
+              <div className="text-text-primary text-xs font-semibold">第二步 · 选择要上架的模型</div>
+              {fetchingUpstream ? (
+                <div className="text-text-secondary flex items-center gap-2 text-xs">
+                  <Spinner className="size-3.5" />
+                  正在从渠道拉取生图模型...
+                </div>
+              ) : upstreamOptions.length > 0 ? (
+                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                  {upstreamOptions.map((m) => {
+                    const picked = form.upstreamModel === m;
+                    return (
+                      <button
+                        type="button"
+                        key={m}
+                        onClick={() => handlePickUpstream(m)}
+                        className={cn(
+                          'rounded-lg border px-2 py-1 font-mono text-xs transition-colors',
+                          picked
+                            ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
+                            : 'border-border-light text-text-secondary hover:bg-surface-hover hover:text-text-primary',
+                        )}
+                      >
+                        {m}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <p className="text-text-muted text-xs">
+                  {form.channelId
+                    ? '该渠道未返回生图模型列表，请在下方手动填写上游模型名'
+                    : '选择渠道后可一键拉取其生图模型；也可以不选渠道、直接填写'}
+                </p>
+              )}
+              <div>
+                <label className="text-text-secondary mb-1 block">上游真实模型名</label>
+                <Input
+                  name="img_upstream_model"
+                  autoComplete="off"
+                  placeholder="如 lustify-v7 / flux-pro（点上方芯片自动填入）"
+                  value={form.upstreamModel}
+                  onChange={(e) => setForm({ ...form, upstreamModel: e.target.value })}
+                />
+              </div>
+            </div>
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="text-text-secondary mb-1 block">模型 ID</label>
+                <label className="text-text-secondary mb-1 block">对外模型 ID（唯一，用于调用）</label>
                 <Input
                   name="img_model_id"
                   autoComplete="off"
                   required
-                  placeholder="flux-pro"
+                  placeholder="选中模型后自动预填"
                   value={form.id}
                   onChange={(e) => setForm({ ...form, id: e.target.value })}
                 />
@@ -238,7 +361,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                   name="img_model_name"
                   autoComplete="off"
                   required
-                  placeholder="Flux Pro"
+                  placeholder="如 Lustify V7（无审查）"
                   value={form.name}
                   onChange={(e) => setForm({ ...form, name: e.target.value })}
                 />
@@ -274,16 +397,15 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                 onChange={(e) => setForm({ ...form, description: e.target.value })}
               />
             </div>
-            <div>
-              <label className="text-text-secondary mb-1 block">重定向到的上游真实模型名（可选）</label>
-              <Input
-                name="img_upstream_model"
-                autoComplete="off"
-                placeholder="留空则直接使用模型 ID"
-                value={form.upstreamModel}
-                onChange={(e) => setForm({ ...form, upstreamModel: e.target.value })}
-              />
-            </div>
+            <button
+              type="button"
+              onClick={() => setAdvancedOpen((v) => !v)}
+              className="text-text-secondary hover:text-text-primary inline-flex items-center gap-1 text-xs transition-colors"
+            >
+              <ChevronDown className={cn('size-3.5 transition-transform', advancedOpen && 'rotate-180')} />
+              高级设置：独立上游 / 协议 / 扩展参数（一般无需修改，路由自动走所选渠道）
+            </button>
+            {advancedOpen && (
             <div>
               <label className="text-text-secondary mb-1 block">独立上游 URL（留空自动匹配渠道池）</label>
               <Input
@@ -294,17 +416,47 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                 onChange={(e) => setForm({ ...form, upstreamUrl: e.target.value })}
               />
             </div>
-            <div>
-              <label className="text-text-secondary mb-1 block">独立 API Key（可选）</label>
-              <Input
-                name="img_upstream_key"
-                type="password"
-                autoComplete="new-password"
-                placeholder="留空保持原配置"
-                value={form.apiKey}
-                onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-text-secondary mb-1 block">上游协议</label>
+                <Dropdown
+                  value={form.dialect}
+                  onChange={(val) => setForm((f) => ({ ...f, dialect: val }))}
+                  variant="field"
+                  ariaLabel="选择上游生图协议"
+                  options={[
+                    { value: 'auto', label: '自动识别（按 URL）' },
+                    { value: 'openai', label: 'OpenAI /images/generations' },
+                    { value: 'venice', label: 'Venice 原生 /image/generate' },
+                  ]}
+                />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block">独立 API Key（可选）</label>
+                <Input
+                  name="img_upstream_key"
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder="留空保持原配置"
+                  value={form.apiKey}
+                  onChange={(e) => setForm({ ...form, apiKey: e.target.value })}
+                />
+              </div>
             </div>
+            <div>
+              <label className="text-text-secondary mb-1 block">上游扩展参数（JSON，可选）</label>
+              <Textarea
+                rows={2}
+                variant="code"
+                value={form.extraParams}
+                onChange={(e) => setForm({ ...form, extraParams: e.target.value })}
+                placeholder={'Venice 示例：{"safe_mode": false, "cfg_scale": 7, "seed": 123}；OpenAI 示例：{"moderation": "low"}'}
+              />
+              <p className="text-text-muted mt-1 text-xs">
+                Venice 原生协议默认 safe_mode=false、hide_watermark=true；此处填写可逐模型覆盖。
+              </p>
+            </div>
+            )}
             <OGDialogFooter className="pt-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>
                 取消

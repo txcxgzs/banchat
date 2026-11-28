@@ -95,7 +95,13 @@ async function fetchChannelModels(ch, fetchImpl = fetch) {
     });
     if (!res.ok) return [];
     const data = await res.json();
-    const list = Array.isArray(data.data) ? data.data.map((m) => m.id).filter(Boolean) : [];
+    // Some upstreams (e.g. Venice) mix image/character/audio models into /models;
+    // the chat gateway only routes text models.
+    const list = Array.isArray(data.data)
+      ? data.data
+          .filter((m) => m && m.id && (!m.type || m.type === 'text'))
+          .map((m) => m.id)
+      : [];
     modelCache.set(ch.id, { at: Date.now(), models: list });
     return list;
   } catch {
@@ -109,6 +115,38 @@ function maskModelInText(text, upstreamModel, publicModel) {
   }
   return text.split(`"model":"${upstreamModel}"`).join(`"model":"${publicModel}"`)
     .split(`"model": "${upstreamModel}"`).join(`"model": "${publicModel}"`);
+}
+
+/**
+ * SSE-safe model-name masker. Upstream model names must never leak to the client,
+ * so masking runs per complete SSE event ("\n\n" delimited) instead of per raw
+ * chunk — a chunk boundary can otherwise split the match or a multi-byte UTF-8
+ * character in half.
+ */
+function createSseMaskTransform(upstreamModel, publicModel) {
+  let pending = Buffer.alloc(0);
+  return new Transform({
+    transform(chunk, _enc, cb) {
+      pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
+      const parts = [];
+      let idx;
+      while ((idx = pending.indexOf('\n\n')) !== -1) {
+        const event = pending.subarray(0, idx);
+        const masked = maskModelInText(event.toString('utf8'), upstreamModel, publicModel);
+        parts.push(Buffer.from(masked, 'utf8'), Buffer.from('\n\n'));
+        pending = pending.subarray(idx + 2);
+      }
+      cb(null, parts.length ? Buffer.concat(parts) : undefined);
+    },
+    flush(cb) {
+      if (pending.length) {
+        cb(null, Buffer.from(maskModelInText(pending.toString('utf8'), upstreamModel, publicModel), 'utf8'));
+        pending = Buffer.alloc(0);
+      } else {
+        cb(null);
+      }
+    },
+  });
 }
 
 async function proxyWithFailover({ channels, pathSuffix, method = 'POST', body, fetchImpl = fetch }) {
@@ -169,7 +207,10 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
     }),
   );
 
-  for (const suffix of ['/chat/completions', '/responses', '/embeddings', '/images/generations']) {
+  // Chat-style proxy only. Image generation is served by the dedicated
+  // /billing/images/* routes (with channel failover in imageService), and the
+  // channel picker below intentionally excludes image-type channels.
+  for (const suffix of ['/chat/completions', '/responses', '/embeddings']) {
     app.post(
       `/billing/v1${suffix}`,
       requireAdmin,
@@ -211,11 +252,7 @@ function registerGatewayRoutes(app, { store, requireAdmin, asyncHandler }) {
           res.setHeader('Cache-Control', 'no-cache');
           res.setHeader('Connection', 'keep-alive');
           const nodeStream = Readable.fromWeb(upstream.body);
-          const masker = new Transform({
-            transform(chunk, _enc, cb) {
-              cb(null, maskModelInText(chunk.toString('utf8'), result.upstreamModel, result.publicModel));
-            },
-          });
+          const masker = createSseMaskTransform(result.upstreamModel, result.publicModel);
           nodeStream.on('error', () => res.end());
           return nodeStream.pipe(masker).pipe(res);
         }
@@ -235,6 +272,7 @@ module.exports = {
   pickChatChannels,
   fetchChannelModels,
   maskModelInText,
+  createSseMaskTransform,
   proxyWithFailover,
   registerGatewayRoutes,
 };

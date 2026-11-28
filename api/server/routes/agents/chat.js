@@ -21,6 +21,7 @@ const {
 } = require('~/server/middleware');
 const { initializeClient } = require('~/server/services/Endpoints/agents');
 const guardSubagentThreadTurn = require('~/server/middleware/validate/subagentThreadTurn');
+const premiumModelGate = require('~/server/middleware/billingGate');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeController = require('~/server/controllers/agents/resume');
 const addTitle = require('~/server/services/Endpoints/agents/title');
@@ -56,6 +57,9 @@ router.use(
   }),
 );
 router.use(moderateText);
+// Banchat membership gate: storefront models mapped to member groups in the
+// billing settings are rejected here, before any provider call is attempted.
+router.use(premiumModelGate());
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
 router.use(validateConvoAccess);

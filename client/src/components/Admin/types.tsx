@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 import {
   Button,
   OGDialog,
@@ -67,16 +67,18 @@ export function avatarTone(seed: string) {
 export function Panel({
   children,
   className,
+  ...rest
 }: {
   children: ReactNode;
   className?: string;
-}) {
+} & HTMLAttributes<HTMLElement>) {
   return (
     <section
       className={cn(
         'border-chart-widget-stroke bg-chart-widget-surface min-w-0 rounded-lg border p-5',
         className,
       )}
+      {...rest}
     >
       {children}
     </section>

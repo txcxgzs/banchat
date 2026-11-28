@@ -48,6 +48,46 @@ const QUALITY_MULTIPLIER = {
   hd: 1.5,
 };
 
+// Upstream API dialects: 'openai' (OpenAI /images/generations compatible)
+// and 'venice' (Venice native POST /image/generate).
+function normalizeExtraParams(raw) {
+  if (!raw) return {};
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try {
+      obj = JSON.parse(raw);
+    } catch {
+      return {};
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return {};
+  return obj;
+}
+
+function parseSizeToDimensions(size) {
+  const match = String(size || '').match(/^(\d{2,5})x(\d{2,5})$/);
+  if (!match) return null;
+  const width = Number(match[1]);
+  const height = Number(match[2]);
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+function isVeniceDialect(dialect, upstreamUrl) {
+  if (dialect === 'venice') return true;
+  if (dialect && dialect !== 'venice') return false;
+  // Auto-detect when the channel points straight at api.venice.ai
+  return /venice\.ai/i.test(String(upstreamUrl || ''));
+}
+
+function veniceImageEndpoint(baseUrl) {
+  let base = String(baseUrl || '').trim().replace(/\/+$/, '');
+  base = base.replace(/\/images\/generations$/, '').replace(/\/image\/generate$/, '');
+  if (!/\/api\/v1$/.test(base) && /venice\.ai/i.test(base)) {
+    base = `${base}/api/v1`;
+  }
+  return `${base}/image/generate`;
+}
+
 function validatePromptSafety(prompt, extraTerms = null) {
   const text = String(prompt || '').trim();
   if (!text) {
@@ -149,6 +189,88 @@ async function resolveReferenceBlob(referenceImage, fetchImpl = fetch) {
   return null;
 }
 
+async function callVeniceImageApi({
+  upstreamUrl,
+  apiKey,
+  model,
+  prompt,
+  negativePrompt = '',
+  size,
+  extraParams = {},
+  fetchImpl = fetch,
+}) {
+  const base = String(upstreamUrl || '').replace(/\/+$/, '');
+  if (!base || !apiKey) {
+    throw new Error('未配置生图上游地址或密钥（渠道 BaseURL / API Key）');
+  }
+  const endpoint = veniceImageEndpoint(base);
+  const extra = normalizeExtraParams(extraParams);
+  const body = {
+    model,
+    prompt,
+    // Banchat ships uncensored generation: default to safe_mode off unless the
+    // admin explicitly forces it via channel/model extraParams.
+    safe_mode: extra.safe_mode !== undefined ? Boolean(extra.safe_mode) : false,
+    hide_watermark: extra.hide_watermark !== undefined ? Boolean(extra.hide_watermark) : true,
+    format: extra.format || 'png',
+  };
+  const dims = parseSizeToDimensions(size);
+  if (dims) {
+    body.width = dims.width;
+    body.height = dims.height;
+  }
+  if (negativePrompt) {
+    body.negative_prompt = negativePrompt;
+  }
+  const reserved = new Set([
+    'safe_mode',
+    'hide_watermark',
+    'format',
+    'model',
+    'prompt',
+    'negative_prompt',
+    'width',
+    'height',
+    'moderation',
+    'n',
+    'quality',
+    'size',
+    'image',
+    'response_format',
+  ]);
+  for (const [key, value] of Object.entries(extra)) {
+    if (reserved.has(key) || value === undefined || value === null || value === '') continue;
+    body[key] = value;
+  }
+
+  const res = await fetchImpl(endpoint, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`,
+    },
+    body: JSON.stringify(body),
+  });
+
+  if (String(res.headers.get('x-venice-is-content-violation') || '').toLowerCase() === 'true') {
+    throw new Error('上游判定内容违规，已终止生成');
+  }
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(`Venice 生图失败 (${res.status}): ${errText.slice(0, 200)}`);
+  }
+
+  const data = await res.json();
+  const rawImages = Array.isArray(data.images) ? data.images : [];
+  const items = rawImages
+    .map((img) => (typeof img === 'string' && img ? { b64_json: img } : null))
+    .filter(Boolean);
+  if (!items.length) {
+    throw new Error('Venice 未返回任何图片');
+  }
+  return items;
+}
+
 async function callUpstreamImageApi({
   upstreamUrl,
   apiKey,
@@ -157,10 +279,38 @@ async function callUpstreamImageApi({
   negativePrompt = '',
   size,
   quality,
-  n,
+  n = 1,
   referenceImage = '',
+  dialect = '',
+  extraParams = {},
   fetchImpl = fetch,
 }) {
+  // Venice native endpoint returns exactly one image per request; split n into
+  // sequential single-image calls and keep partial successes.
+  if (isVeniceDialect(dialect, upstreamUrl)) {
+    const count = Math.max(1, Math.min(Number(n) || 1, 4));
+    const results = [];
+    for (let i = 0; i < count; i += 1) {
+      try {
+        const items = await callVeniceImageApi({
+          upstreamUrl,
+          apiKey,
+          model,
+          prompt,
+          negativePrompt,
+          size,
+          extraParams,
+          fetchImpl,
+        });
+        results.push(...items);
+      } catch (err) {
+        if (results.length === 0) throw err;
+        break; // keep the partial batch, stop issuing further requests
+      }
+    }
+    return results;
+  }
+
   const base = String(upstreamUrl || '').replace(/\/+$/, '');
   if (!base || !apiKey) {
     throw new Error('未配置生图上游地址或密钥（IMAGE_UPSTREAM_URL / IMAGE_UPSTREAM_KEY）');
@@ -198,6 +348,11 @@ async function callUpstreamImageApi({
   const bodyPayload = { model, prompt, size, quality, n };
   if (negativePrompt) bodyPayload.negative_prompt = negativePrompt;
   if (referenceImage) bodyPayload.image = referenceImage;
+  const extra = normalizeExtraParams(extraParams);
+  for (const [key, value] of Object.entries(extra)) {
+    if (key === 'safe_mode' || value === undefined || value === null || value === '') continue;
+    bodyPayload[key] = value;
+  }
 
   res = await fetchImpl(endpoint, {
     method: 'POST',
@@ -296,13 +451,38 @@ function resolveImageUpstreams({ model, channels = [], settings = {}, env = proc
     push({
       upstreamUrl: model.upstreamUrl,
       apiKey: model.apiKey || settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '',
+      dialect: model.dialect || '',
+      extraParams: normalizeExtraParams(model.extraParams),
     });
   }
+  // Channel pinned by the admin for this model (NewAPI-style binding) wins over
+  // the general by-models matching below.
+  if (model?.channelId) {
+    const bound = channels.find((c) => c.id === model.channelId && c.enabled !== false);
+    if (bound) {
+      push({
+        upstreamUrl: bound.baseUrl,
+        apiKey: bound.apiKey,
+        dialect: bound.dialect,
+        extraParams: normalizeExtraParams(bound.extraParams),
+        channelName: bound.name,
+      });
+    }
+  }
   const matched = channels.filter(
-    (c) => c.enabled !== false && (!c.models?.length || c.models.includes(model?.id)),
+    (c) =>
+      c.enabled !== false &&
+      c.id !== model?.channelId &&
+      (!c.models?.length || c.models.includes(model?.id)),
   );
   for (const c of sortChannelsByPriorityAndWeight(matched, rng)) {
-    push({ upstreamUrl: c.baseUrl, apiKey: c.apiKey, channelName: c.name });
+    push({
+      upstreamUrl: c.baseUrl,
+      apiKey: c.apiKey,
+      dialect: c.dialect,
+      extraParams: normalizeExtraParams(c.extraParams),
+      channelName: c.name,
+    });
   }
   push({
     upstreamUrl: settings.imageUpstreamUrl || env.IMAGE_UPSTREAM_URL || env.UPSTREAM_BASE_URL || '',
@@ -313,13 +493,34 @@ function resolveImageUpstreams({ model, channels = [], settings = {}, env = proc
 
 function resolveImageUpstream({ model, channels = [], settings = {}, env = process.env }) {
   if (model?.upstreamUrl) {
-    return { upstreamUrl: model.upstreamUrl, apiKey: model.apiKey || settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '' };
+    return {
+      upstreamUrl: model.upstreamUrl,
+      apiKey: model.apiKey || settings.imageUpstreamKey || env.IMAGE_UPSTREAM_KEY || env.UPSTREAM_API_KEY || '',
+      dialect: model.dialect || '',
+      extraParams: normalizeExtraParams(model.extraParams),
+    };
+  }
+  if (model?.channelId) {
+    const bound = channels.find((c) => c.id === model.channelId && c.enabled !== false);
+    if (bound) {
+      return {
+        upstreamUrl: bound.baseUrl,
+        apiKey: bound.apiKey,
+        dialect: bound.dialect,
+        extraParams: normalizeExtraParams(bound.extraParams),
+      };
+    }
   }
   const matched = channels.find(
     (c) => c.enabled !== false && (!c.models?.length || c.models.includes(model?.id)),
   );
   if (matched) {
-    return { upstreamUrl: matched.baseUrl, apiKey: matched.apiKey };
+    return {
+      upstreamUrl: matched.baseUrl,
+      apiKey: matched.apiKey,
+      dialect: matched.dialect,
+      extraParams: normalizeExtraParams(matched.extraParams),
+    };
   }
   return {
     upstreamUrl: settings.imageUpstreamUrl || env.IMAGE_UPSTREAM_URL || env.UPSTREAM_BASE_URL || '',
@@ -366,7 +567,7 @@ async function startImageGeneration(
   if (!models.length) {
     throw new BillingError('NO_IMAGE_MODEL', '管理员尚未配置生图模型，请联系管理员', 400);
   }
-  const { model, totalCredits, count } = calculateImageCost({
+  const { model, unitCredits, totalCredits, count } = calculateImageCost({
     modelId,
     size,
     quality,
@@ -374,6 +575,22 @@ async function startImageGeneration(
     models,
     discount: userGroup?.discount ?? 1.0,
   });
+
+  // Membership gate (parity with the chat-side billingGate): storefront image
+  // models can be mapped to member groups in billing settings. The lookup
+  // matches the public model id or the upstream model name; group expiry is
+  // already resolved by store.getUserGroup (falls back to 'default').
+  const premiumModels =
+    settings.premiumModels && typeof settings.premiumModels === 'object' && !Array.isArray(settings.premiumModels)
+      ? settings.premiumModels
+      : {};
+  const allowedGroups = premiumModels[modelId] ?? premiumModels[model.upstreamModel || ''];
+  if (Array.isArray(allowedGroups) && allowedGroups.length > 0) {
+    const groupId = userGroup?.id || 'default';
+    if (!allowedGroups.map(String).includes(groupId)) {
+      throw new BillingError('PREMIUM_MODEL_LOCKED', '该模型为会员专属，请升级会员后使用', 403);
+    }
+  }
 
   const taskId = `img_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
   await holdCredits(store, {
@@ -433,6 +650,8 @@ async function startImageGeneration(
             quality,
             n: count,
             referenceImage,
+            dialect: up.dialect,
+            extraParams: up.extraParams,
           });
           if (items && items.length) break;
           lastErr = new Error('上游返回为空');
@@ -460,7 +679,10 @@ async function startImageGeneration(
         ? images.reduce((sum, img) => sum + Number(img.sizeBytes || 0), 0)
         : 0;
 
-      await settleHold(store, { taskId, actualAmount: totalCredits });
+      // Partial delivery (e.g. Venice n-split where some requests failed) settles
+      // by the number of images actually produced; the ledger refunds the rest.
+      const actualAmount = Math.max(0, Math.min(totalCredits, unitCredits * images.length));
+      await settleHold(store, { taskId, actualAmount });
       await store.updateImageTask(taskId, {
         status: 'completed',
         storageMode: saveToDisk ? 'cloud' : 'local',
@@ -481,11 +703,15 @@ async function startImageGeneration(
   return taskDoc;
 }
 
-async function recoverStaleImageTasks(store) {
+async function recoverStaleImageTasks(store, { maxAgeMs = 10 * 60 * 1000 } = {}) {
   if (typeof store.listAllImageTasks !== 'function') return 0;
   const stale = await store.listAllImageTasks({ limit: 200, status: 'processing' });
+  const cutoff = Date.now() - maxAgeMs;
   let recovered = 0;
   for (const task of stale) {
+    // Only recover tasks that have been stuck long enough; recent ones may still
+    // be generating (e.g. right after a rolling update or on a second replica).
+    if (new Date(task.createdAt || 0).getTime() >= cutoff) continue;
     await refundHold(store, { taskId: task.taskId, reason: '服务重启，预扣积分已自动退回' }).catch(() => {});
     await store.updateImageTask(task.taskId, {
       status: 'failed',
@@ -501,11 +727,16 @@ module.exports = {
   IMAGE_MODELS,
   SIZE_MULTIPLIER,
   QUALITY_MULTIPLIER,
+  normalizeExtraParams,
+  parseSizeToDimensions,
+  isVeniceDialect,
+  veniceImageEndpoint,
   validatePromptSafety,
   calculateImageCost,
   resolveImageUpstream,
   resolveImageUpstreams,
   callUpstreamImageApi,
+  callVeniceImageApi,
   persistImageItemAsync,
   startImageGeneration,
   recoverStaleImageTasks,

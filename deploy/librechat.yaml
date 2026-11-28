@@ -23,6 +23,74 @@ balance:
   startBalance: 20000        # welcome credits for new users
   autoRefillEnabled: false
 
+# Curated storefront catalog for the model selector. Stock UI already gives this
+# list search, pin/favorite and grouped rendering; `description` accepts a small
+# sanitized HTML subset (<span class="spec-tag ...">), and the pill styles live
+# in client/src/style.css. IMPORTANT: `preset.model` must match a model id that
+# the渠道池 actually serves (channel models or a modelMapping alias), otherwise
+# requests will fail — sync this list whenever channels change.
+modelSpecs:
+  prioritize: true
+  list:
+    - name: venice-uncensored
+      label: Venice Uncensored 1.2
+      description: >-
+        <span class="spec-tag spec-tag--success">无审查</span>
+        <span class="spec-tag spec-tag--brand">私密</span>
+        <span class="spec-tag spec-tag--warning">推荐</span>
+        角色扮演与自由创作的旗舰，无内容过滤，对话不留存。
+      preset:
+        endpoint: Banchat
+        model: dolphin-mixtral-8x22b
+        greeting: '我是 Venice Uncensored，没有任何内容过滤。想聊什么，直接开始。'
+      default: true
+      showIconInMenu: true
+      iconURL: Banchat
+    - name: venice-roleplay
+      label: Venice Role Play Uncensored
+      description: >-
+        <span class="spec-tag spec-tag--success">无审查</span>
+        <span class="spec-tag spec-tag--brand">私密</span>
+        <span class="spec-tag spec-tag--muted">会员</span>
+        专为沉浸式角色扮演调教，人物不会出戏。
+      preset:
+        endpoint: Banchat
+        model: venice-roleplay-uncensored
+        greeting: '选一个角色，或者描述你想要的设定，我们马上开始。'
+      showIconInMenu: true
+      iconURL: Banchat
+    - name: deepseek-reasoner
+      label: DeepSeek 深度推理
+      description: >-
+        <span class="spec-tag spec-tag--warning">推理</span>
+        数学、代码与复杂逻辑更强，回答前会先思考。
+      preset:
+        endpoint: Banchat
+        model: deepseek-reasoner
+        greeting: '把问题丢给我，我会先想清楚再回答。'
+      showIconInMenu: true
+      iconURL: Banchat
+    - name: banchat-fast
+      label: Banchat 极速版
+      description: >-
+        <span class="spec-tag spec-tag--muted">经济</span>
+        日常问答最快最省积分，长对话上下文稳定。
+      preset:
+        endpoint: Banchat
+        model: gpt-4o-mini
+        greeting: '极速版待命，有什么可以帮你？'
+      showIconInMenu: true
+      iconURL: Banchat
+    # 模板：渠道池新增模型后照抄一段并改 preset.model 即可。
+    # - name: <唯一 key>
+    #   label: <展示名>
+    #   description: >-
+    #     <span class="spec-tag spec-tag--success">无审查</span> 一句话卖点
+    #   preset:
+    #     endpoint: Banchat
+    #     model: <渠道池中的模型 ID>
+    #     greeting: '<欢迎语>'
+
 endpoints:
   custom:
     # Routed through banchat-billing gateway so channels added in /admin take effect immediately.

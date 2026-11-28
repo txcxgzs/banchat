@@ -205,6 +205,12 @@ class MongoStore {
       baseCredits: Number(model.baseCredits),
       upstreamModel: model.upstreamModel || '',
       upstreamUrl: model.upstreamUrl || '',
+      channelId: model.channelId || '',
+      dialect: model.dialect === 'venice' ? 'venice' : model.dialect === 'openai' ? 'openai' : '',
+      extraParams:
+        model.extraParams && typeof model.extraParams === 'object' && !Array.isArray(model.extraParams)
+          ? model.extraParams
+          : {},
       enabled: model.enabled !== false,
       sortOrder: Number(model.sortOrder ?? 10),
       updatedAt: now,
@@ -669,18 +675,29 @@ class MongoStore {
 
   async upsertChannel(ch) {
     const now = new Date();
+    // Explicit re-enable clears the circuit-breaker state: toggling a channel
+    // back on via the admin UI is always an operator decision.
     const setFields = {
       name: ch.name,
       type: ch.type || 'openai',
+      dialect: ch.dialect === 'venice' ? 'venice' : 'openai',
       baseUrl: ch.baseUrl,
       models: Array.isArray(ch.models) ? ch.models : [],
       modelMapping: ch.modelMapping && typeof ch.modelMapping === 'object' ? ch.modelMapping : {},
+      extraParams:
+        ch.extraParams && typeof ch.extraParams === 'object' && !Array.isArray(ch.extraParams)
+          ? ch.extraParams
+          : {},
       priority: Number(ch.priority ?? 10),
       weight: Number(ch.weight ?? 100),
       enabled: ch.enabled !== false,
       note: ch.note || '',
       updatedAt: now,
     };
+    if (ch.enabled === true) {
+      setFields.autoDisabled = false;
+      setFields.consecutiveFailures = 0;
+    }
     if (ch.apiKey) setFields.apiKey = ch.apiKey;
     return this.channels.findOneAndUpdate(
       { id: ch.id },
@@ -693,19 +710,80 @@ class MongoStore {
   }
 
   async updateChannelTest(id, { ok, latencyMs, error = '' }) {
+    const setFields = {
+      lastTestOk: ok,
+      lastLatencyMs: latencyMs,
+      lastTestError: error,
+      lastTestedAt: new Date(),
+    };
+    if (ok) {
+      // A passing probe (manual speed test or the recovery loop) heals the
+      // channel: reset the failure streak and bring back auto-disabled ones.
+      setFields.consecutiveFailures = 0;
+      const doc = await this.channels.findOne({ id }, { projection: { autoDisabled: 1, enabled: 1 } });
+      if (doc && doc.autoDisabled === true && doc.enabled === false) {
+        setFields.enabled = true;
+        setFields.autoDisabled = false;
+      }
+    }
     return this.channels.findOneAndUpdate(
       { id },
-      { $set: { lastTestOk: ok, lastLatencyMs: latencyMs, lastTestError: error, lastTestedAt: new Date() } },
+      { $set: setFields },
       { returnDocument: 'after' },
     );
   }
 
   async incrementChannelStats(channelId, { ok = true } = {}) {
+    if (ok) {
+      return this.channels.updateOne(
+        { id: channelId },
+        {
+          $inc: { requestCount: 1 },
+          $set: { consecutiveFailures: 0, lastUsedAt: new Date() },
+        },
+      );
+    }
+    // Circuit breaker: after N consecutive failures an enabled channel trips
+    // itself off (autoDisabled) so traffic stops hitting a dead upstream while
+    // the recovery loop probes it back to life.
+    const FAILURE_THRESHOLD = 5;
+    const doc = await this.channels.findOne(
+      { id: channelId, enabled: { $ne: false }, autoDisabled: { $ne: true } },
+      { projection: { consecutiveFailures: 1 } },
+    );
+    if (!doc) {
+      return null;
+    }
+    const failures = Number(doc.consecutiveFailures || 0) + 1;
+    const set = { consecutiveFailures: failures, lastFailedAt: new Date() };
+    if (failures >= FAILURE_THRESHOLD) {
+      set.enabled = false;
+      set.autoDisabled = true;
+      set.autoDisabledAt = new Date();
+    }
     return this.channels.updateOne(
       { id: channelId },
       {
-        $inc: { requestCount: 1, errorCount: ok ? 0 : 1 },
-        $set: { lastUsedAt: new Date() },
+        $inc: { requestCount: 1, errorCount: 1 },
+        $set: set,
+      },
+    );
+  }
+
+  async listAutoDisabledChannels() {
+    return this.channels.find({ autoDisabled: true, enabled: false }).toArray();
+  }
+
+  async reEnableChannel(id) {
+    return this.channels.updateOne(
+      { id },
+      {
+        $set: {
+          enabled: true,
+          autoDisabled: false,
+          consecutiveFailures: 0,
+          recoveredAt: new Date(),
+        },
       },
     );
   }
@@ -750,6 +828,15 @@ class MongoStore {
   // --- Model Pricing ---
   async listModelPricing() {
     return this.modelPricing.find({}).sort({ model: 1 }).toArray();
+  }
+
+  /** The per-message billing record LibreChat's balance system wrote for one reply. */
+  async findMessageTransaction(userId, messageId) {
+    if (!messageId) return null;
+    return this.transactions.findOne(
+      { ...toUserFilter(userId), messageId, context: 'message' },
+      { sort: { createdAt: -1 } },
+    );
   }
 
   async upsertModelPricing(p) {

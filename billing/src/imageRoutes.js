@@ -30,6 +30,11 @@ function registerImageRoutes(app, { store, requireUser, asyncHandler }) {
         ? await store.listImageModels({ activeOnly: true })
         : [];
       const source = dbModels;
+      const settings = typeof store.getSettings === 'function' ? await store.getSettings() : {};
+      const premiumModels =
+        settings.premiumModels && typeof settings.premiumModels === 'object' && !Array.isArray(settings.premiumModels)
+          ? settings.premiumModels
+          : {};
       res.json({
         models: source.map((m) => ({
           id: m.id,
@@ -38,6 +43,7 @@ function registerImageRoutes(app, { store, requireUser, asyncHandler }) {
           description: m.description,
           baseCredits: m.baseCredits,
         })),
+        premiumModels,
       });
     }),
   );

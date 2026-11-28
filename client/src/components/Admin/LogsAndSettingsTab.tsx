@@ -377,6 +377,7 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
   const [referralCommissionPct, setReferralCommissionPct] = useState('10');
   const [allowRegistration, setAllowRegistration] = useState(false);
   const [requireInviteCode, setRequireInviteCode] = useState(true);
+  const [premiumModelsText, setPremiumModelsText] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -400,6 +401,8 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
         setReferralCommissionPct(String(Math.round(Number(s.referralCommissionRate ?? 0) * 100)));
         setAllowRegistration(Boolean(s.allowRegistration));
         setRequireInviteCode(s.requireInviteCode !== false);
+        const pm = s.premiumModels;
+        setPremiumModelsText(pm && typeof pm === 'object' && Object.keys(pm).length > 0 ? JSON.stringify(pm, null, 2) : '');
       })
       .catch((e) => notify(e.message, true));
   }, [api, notify]);
@@ -434,6 +437,17 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
       };
       if (imageUpstreamKey.trim()) payload.imageUpstreamKey = imageUpstreamKey.trim();
       if (epayKey.trim()) payload.epayKey = epayKey.trim();
+      // Membership gating: validate JSON client-side so admins get an inline error.
+      const pmText = premiumModelsText.trim();
+      if (pmText) {
+        try {
+          payload.premiumModels = JSON.parse(pmText);
+        } catch {
+          notify('会员专属模型配置不是合法 JSON，未保存该项', true);
+        }
+      } else {
+        payload.premiumModels = {};
+      }
 
       const res = await api('/billing/admin/settings', {
         method: 'PUT',
@@ -699,6 +713,20 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
                   onChange={(e) => setReferralCommissionPct(e.target.value)}
                 />
               </div>
+            </div>
+
+            <div>
+              <label className="text-text-secondary mb-1 block text-xs">会员专属模型（JSON，模型/目录名 → 允许分组）</label>
+              <Textarea
+                rows={3}
+                variant="code"
+                value={premiumModelsText}
+                onChange={(e) => setPremiumModelsText(e.target.value)}
+                placeholder={'{\n  "dolphin-mixtral-8x22b": ["vip"],\n  "venice-roleplay-uncensored": ["vip", "svip"]\n}'}
+              />
+              <p className="text-text-muted mt-1 text-[11px]">
+                命中「模型 ID 或目录名」的对话请求会校验用户分组（分组到期自动回落 default），未授权返回 403；留空 {} 表示全部开放。
+              </p>
             </div>
 
             <div className="border-border-light bg-surface-secondary/40 space-y-3 rounded-lg border p-4 text-xs">

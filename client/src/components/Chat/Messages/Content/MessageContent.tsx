@@ -18,6 +18,7 @@ import { useLocalize, useOnline } from '~/hooks';
 import MarkdownLite from './MarkdownLite';
 import EditMessage from './EditMessage';
 import Markdown from './Markdown';
+import MessageCredits from './MessageCredits';
 import { cn } from '~/utils';
 
 const ERROR_CONNECTION_TEXT = 'Error connecting to server, try refreshing the page.';
@@ -131,6 +132,7 @@ export const DisplayMessage = ({ text, isCreatedByUser, message, showCursor }: T
           {content}
         </div>
       </CollapsibleText>
+      {!isCreatedByUser && !isSubmitting && <MessageCredits message={message} />}
     </Container>
   );
 };

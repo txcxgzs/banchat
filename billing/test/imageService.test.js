@@ -8,7 +8,13 @@ const {
   validatePromptSafety,
   calculateImageCost,
   resolveImageUpstream,
+  resolveImageUpstreams,
   callUpstreamImageApi,
+  callVeniceImageApi,
+  veniceImageEndpoint,
+  isVeniceDialect,
+  recoverStaleImageTasks,
+  startImageGeneration,
   persistImageItemAsync,
   cleanupExpiredStagingFiles,
 } = require('../src/imageService');
@@ -147,4 +153,335 @@ test('persistImageItemAsync writes to disk in cloud mode, _staging in local mode
   const removed = cleanupExpiredStagingFiles(30 * 60 * 1000, tmpDir);
   assert.equal(removed, 1);
   assert.equal(fs.existsSync(stagedPath), false);
+});
+
+test('veniceImageEndpoint derives the native /image/generate path from common baseUrl shapes', () => {
+  assert.equal(
+    veniceImageEndpoint('https://api.venice.ai'),
+    'https://api.venice.ai/api/v1/image/generate',
+  );
+  assert.equal(
+    veniceImageEndpoint('https://api.venice.ai/api/v1'),
+    'https://api.venice.ai/api/v1/image/generate',
+  );
+  assert.equal(
+    veniceImageEndpoint('https://api.venice.ai/api/v1/images/generations'),
+    'https://api.venice.ai/api/v1/image/generate',
+  );
+  // Relay without venice.ai in the URL: admin must include the /api/v1 prefix
+  assert.equal(
+    veniceImageEndpoint('https://relay.example.com/api/v1'),
+    'https://relay.example.com/api/v1/image/generate',
+  );
+});
+
+test('callVeniceImageApi posts the native payload and normalizes images[] to b64_json items', async () => {
+  const calls = [];
+  const fakeFetch = async (url, opts) => {
+    calls.push({ url, body: JSON.parse(opts.body) });
+    return new Response(JSON.stringify({ images: ['aGVsbG8='], seed: 42 }), { status: 200 });
+  };
+  const items = await callVeniceImageApi({
+    upstreamUrl: 'https://api.venice.ai/api/v1',
+    apiKey: 'vk',
+    model: 'lustify-v7',
+    prompt: 'uncensored prompt',
+    negativePrompt: 'blurry',
+    size: '1024x1792',
+    extraParams: { cfg_scale: 7, seed: 123 },
+    fetchImpl: fakeFetch,
+  });
+
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'https://api.venice.ai/api/v1/image/generate');
+  const body = calls[0].body;
+  assert.equal(body.model, 'lustify-v7');
+  assert.equal(body.prompt, 'uncensored prompt');
+  assert.equal(body.safe_mode, false); // uncensored platform default
+  assert.equal(body.hide_watermark, true);
+  assert.equal(body.format, 'png');
+  assert.equal(body.width, 1024);
+  assert.equal(body.height, 1792);
+  assert.equal(body.negative_prompt, 'blurry');
+  assert.equal(body.cfg_scale, 7);
+  assert.equal(body.seed, 123);
+  assert.equal(body.size, undefined); // no OpenAI-style size
+  assert.equal(body.n, undefined);
+  assert.equal(body.quality, undefined);
+  assert.deepEqual(items, [{ b64_json: 'aGVsbG8=' }]);
+});
+
+test('callUpstreamImageApi venice dialect splits n into sequential single-image requests', async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ images: [Buffer.from(`img${calls}`).toString('base64')] }), {
+      status: 200,
+    });
+  };
+  const items = await callUpstreamImageApi({
+    upstreamUrl: 'https://api.venice.ai/api/v1',
+    apiKey: 'vk',
+    model: 'lustify-v7',
+    prompt: 'p',
+    size: '1024x1024',
+    n: 3,
+    dialect: 'venice',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(calls, 3);
+  assert.equal(items.length, 3);
+});
+
+test('callUpstreamImageApi venice dialect keeps partial success and stops on first failure', async () => {
+  let calls = 0;
+  const fakeFetch = async () => {
+    calls += 1;
+    if (calls === 2) {
+      return new Response('boom', { status: 500 });
+    }
+    return new Response(JSON.stringify({ images: [Buffer.from(`img${calls}`).toString('base64')] }), {
+      status: 200,
+    });
+  };
+  const items = await callUpstreamImageApi({
+    upstreamUrl: 'https://api.venice.ai/api/v1',
+    apiKey: 'vk',
+    model: 'lustify-v7',
+    prompt: 'p',
+    size: '1024x1024',
+    n: 3,
+    dialect: 'venice',
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(calls, 2);
+  assert.equal(items.length, 1);
+});
+
+test('callUpstreamImageApi venice dialect honors extraParams safe_mode override and fails fast on first error', async () => {
+  const bodies = [];
+  const fakeFetch = async (_url, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return new Response('invalid prompt', { status: 422 });
+  };
+  await assert.rejects(
+    callUpstreamImageApi({
+      upstreamUrl: 'https://api.venice.ai/api/v1',
+      apiKey: 'vk',
+      model: 'm',
+      prompt: 'p',
+      size: '1024x1024',
+      n: 2,
+      dialect: 'venice',
+      extraParams: { safe_mode: true },
+      fetchImpl: fakeFetch,
+    }),
+  );
+  assert.equal(bodies.length, 1); // fail fast, no second request
+  assert.equal(bodies[0].safe_mode, true); // admin override respected
+});
+
+test('callVeniceImageApi surfaces content-violation as an error', async () => {
+  const fakeFetch = async () =>
+    new Response(JSON.stringify({ images: ['aGk='] }), {
+      status: 200,
+      headers: { 'x-venice-is-content-violation': 'true' },
+    });
+  await assert.rejects(
+    callVeniceImageApi({
+      upstreamUrl: 'https://api.venice.ai/api/v1',
+      apiKey: 'vk',
+      model: 'm',
+      prompt: 'p',
+      size: '1024x1024',
+      fetchImpl: fakeFetch,
+    }),
+    /违规/,
+  );
+});
+
+test('callUpstreamImageApi openai dialect merges extraParams (moderation) into the payload', async () => {
+  const bodies = [];
+  const fakeFetch = async (_url, opts) => {
+    bodies.push(JSON.parse(opts.body));
+    return new Response(JSON.stringify({ data: [{ b64_json: 'aGk=' }] }), { status: 200 });
+  };
+  await callUpstreamImageApi({
+    upstreamUrl: 'https://relay.example.com/v1',
+    apiKey: 'k',
+    model: 'm',
+    prompt: 'p',
+    size: '1024x1024',
+    quality: 'standard',
+    n: 1,
+    dialect: 'openai',
+    extraParams: { moderation: 'low' },
+    fetchImpl: fakeFetch,
+  });
+  assert.equal(bodies[0].moderation, 'low');
+  assert.equal(bodies[0].size, '1024x1024');
+});
+
+test('isVeniceDialect auto-detects venice.ai URLs when dialect is unset', () => {
+  assert.equal(isVeniceDialect('', 'https://api.venice.ai/api/v1'), true);
+  assert.equal(isVeniceDialect('', 'https://relay.example.com/v1'), false);
+  assert.equal(isVeniceDialect('openai', 'https://api.venice.ai/api/v1'), false);
+});
+
+test('resolveImageUpstreams carries dialect and extraParams from model override and channels', () => {
+  const channels = [
+    {
+      id: 'c1',
+      type: 'venice',
+      dialect: 'venice',
+      baseUrl: 'https://api.venice.ai/api/v1',
+      apiKey: 'kv',
+      models: ['lustify-v7'],
+      extraParams: { hide_watermark: false },
+      enabled: true,
+    },
+    { id: 'c2', baseUrl: 'https://relay.example.com/v1', apiKey: 'kr', models: ['other'], enabled: true },
+  ];
+  const list = resolveImageUpstreams({ model: { id: 'lustify-v7' }, channels, settings: {} });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].dialect, 'venice');
+  assert.deepEqual(list[0].extraParams, { hide_watermark: false });
+
+  const withModelOverride = resolveImageUpstreams({
+    model: { id: 'x', upstreamUrl: 'https://api.venice.ai/api/v1', extraParams: { safe_mode: true } },
+    channels: [],
+    settings: {},
+  });
+  assert.equal(withModelOverride[0].dialect, '');
+  assert.deepEqual(withModelOverride[0].extraParams, { safe_mode: true });
+});
+
+test('resolveImageUpstreams pins a bound channelId first and skips it in the general pool', () => {
+  const channels = [
+    {
+      id: 'bound',
+      baseUrl: 'https://bound.example.com/v1',
+      apiKey: 'kb',
+      dialect: 'venice',
+      extraParams: { seed: 7 },
+      enabled: true,
+    },
+    {
+      id: 'listed',
+      baseUrl: 'https://listed.example.com/v1',
+      apiKey: 'kl',
+      models: ['flux-pro'],
+      enabled: true,
+    },
+    { id: 'wild', baseUrl: 'https://wild.example.com/v1', apiKey: 'kw', models: [], enabled: true },
+    { id: 'off', baseUrl: 'https://off.example.com/v1', apiKey: 'ko', models: ['flux-pro'], enabled: false },
+  ];
+  const list = resolveImageUpstreams({
+    model: { id: 'flux-pro', channelId: 'bound' },
+    channels,
+    settings: {},
+    rng: () => 0.5, // deterministic weighted pick: bound first, then listed, then wildcard
+  });
+  // Bound channel first, then the model-listed channel, then wildcard; disabled never appears.
+  assert.deepEqual(
+    list.map((u) => u.upstreamUrl),
+    [
+      'https://bound.example.com/v1',
+      'https://listed.example.com/v1',
+      'https://wild.example.com/v1',
+    ],
+  );
+  assert.equal(list[0].dialect, 'venice');
+  assert.deepEqual(list[0].extraParams, { seed: 7 });
+
+  // A disabled bound channel is skipped entirely.
+  const offList = resolveImageUpstreams({
+    model: { id: 'flux-pro', channelId: 'off' },
+    channels,
+    settings: {},
+  });
+  assert.equal(offList.some((u) => u.upstreamUrl === 'https://off.example.com/v1'), false);
+});
+
+test('recoverStaleImageTasks only refunds tasks older than the threshold', async () => {
+  const now = Date.now();
+  const tasks = [
+    { taskId: 'fresh', createdAt: new Date(now - 60 * 1000), status: 'processing' },
+    { taskId: 'stale', createdAt: new Date(now - 20 * 60 * 1000), status: 'processing' },
+  ];
+  const refunded = [];
+  // recoverStaleImageTasks refunds through ledger.refundHold, which calls
+  // store.transitionHold / credit / appendLedger underneath.
+  const recovered = await recoverStaleImageTasks(
+    {
+      listAllImageTasks: async () => tasks,
+      updateImageTask: async (taskId, patch) => ({ taskId, ...patch }),
+      transitionHold: async (taskId) => {
+        refunded.push(taskId);
+        return { taskId, userId: 'u1', amount: 10 };
+      },
+      credit: async () => 10,
+      appendLedger: async () => ({}),
+    },
+    { maxAgeMs: 10 * 60 * 1000 },
+  );
+  assert.equal(recovered, 1);
+  assert.deepEqual(refunded, ['stale']);
+});
+
+function premiumGateStore(group) {
+  return {
+    getSettings: async () => ({
+      premiumModels: { 'luxify-v7': ['vip', 'svip'] },
+    }),
+    listImageModels: async () => [
+      { id: 'luxify-v7', name: 'Lustify V7', baseCredits: 20, enabled: true },
+      { id: 'flux-pro', name: 'Flux Pro', baseCredits: 20, enabled: true },
+    ],
+    listChannels: async () => [],
+    getUserGroup: async () => ({
+      id: group,
+      name: group,
+      discount: 1.0,
+      maxConcurrency: 3,
+      storageQuotaMb: 50,
+    }),
+    countActiveImageTasks: async () => 0,
+    getUserStorageUsageBytes: async () => ({ usedBytes: 0 }),
+    createImageTask: async (doc) => doc,
+    updateImageTask: async (taskId, patch) => ({ taskId, ...patch }),
+    findHold: async () => null,
+    debitIfSufficient: async () => 500,
+    createHold: async (hold) => hold,
+    transitionHold: async (taskId) => ({ taskId, userId: 'u1', amount: 20 }),
+    credit: async () => 20,
+    appendLedger: async () => ({}),
+  };
+}
+
+test('startImageGeneration rejects members-out users for premium image models', async () => {
+  await assert.rejects(
+    startImageGeneration(premiumGateStore('default'), {
+      userId: 'u1',
+      prompt: 'test',
+      modelId: 'luxify-v7',
+      size: '1024x1024',
+      quality: 'standard',
+      n: 1,
+    }),
+    (err) => err.code === 'PREMIUM_MODEL_LOCKED',
+  );
+});
+
+test('startImageGeneration admits member groups for premium image models', async () => {
+  const task = await startImageGeneration(premiumGateStore('vip'), {
+    userId: 'u1',
+    prompt: 'test',
+    modelId: 'luxify-v7',
+    size: '1024x1024',
+    quality: 'standard',
+    n: 1,
+  });
+  assert.equal(task.status, 'processing');
+  assert.equal(task.modelId, 'luxify-v7');
 });

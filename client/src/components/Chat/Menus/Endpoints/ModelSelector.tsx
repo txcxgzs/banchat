@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
 import { TooltipAnchor } from '@librechat/client';
+import { Lock } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -26,6 +28,7 @@ function activateSelectorCatalogs(open: boolean) {
 
 function ModelSelectorContent() {
   const localize = useLocalize();
+  const navigate = useNavigate();
   const modelSelectorHint = useShortcutHint('openModelSelector', localize('com_ui_select_model'));
   const modelSelectorAriaKey = useShortcutAriaKey('openModelSelector');
 
@@ -69,6 +72,25 @@ function ModelSelectorContent() {
         mappedEndpoints,
       }),
     [localize, agentsMap, modelSpecs, selectedValues, mappedEndpoints],
+  );
+  /** Storefront dedup: custom endpoints whose models are fully presented as
+   *  curated modelSpecs don't get a second, raw model list in the menu. */
+  const specCoveredEndpoints = useMemo(() => {
+    const names = new Set<string>();
+    for (const spec of modelSpecs ?? []) {
+      const ep = (spec.preset as { endpoint?: string } | undefined)?.endpoint;
+      if (ep) {
+        names.add(ep);
+      }
+    }
+    return names;
+  }, [modelSpecs]);
+  const visibleEndpoints = useMemo(
+    () =>
+      (mappedEndpoints ?? []).filter(
+        (ep) => !(specCoveredEndpoints.has(ep.value) && endpointsConfig?.[ep.value]?.type === 'custom'),
+      ),
+    [mappedEndpoints, specCoveredEndpoints, endpointsConfig],
   );
 
   const trigger = (
@@ -119,10 +141,24 @@ function ModelSelectorContent() {
               modelSpecs?.filter((spec) => !spec.group) || [],
               selectedValues.modelSpec || '',
             )}
-            {/* Render endpoints (will include grouped specs matching endpoint names) */}
-            {renderEndpoints(mappedEndpoints ?? [])}
+            {/* Render endpoints (skip custom ones already shown as curated specs) */}
+            {renderEndpoints(visibleEndpoints)}
             {/* Render custom groups (specs with group field not matching any endpoint) */}
             {renderCustomGroups(modelSpecs || [], mappedEndpoints ?? [])}
+            {/* Storefront upsell: membership unlocks the premium catalog */}
+            <div className="border-border-light bg-surface-secondary/70 sticky bottom-0 mt-1 flex items-center justify-between gap-2 border-t px-3 py-2 backdrop-blur-sm">
+              <span className="text-text-secondary inline-flex items-center gap-1.5 text-xs">
+                <Lock className="size-3" />
+                部分无审查模型需会员解锁
+              </span>
+              <button
+                type="button"
+                onClick={() => navigate('/wallet')}
+                className="bg-surface-inverted text-text-inverted hover:bg-surface-active-alt rounded-full px-3 py-1 text-xs font-semibold shadow-sm transition-colors"
+              >
+                升级会员 →
+              </button>
+            </div>
           </>
         )}
       </Menu>

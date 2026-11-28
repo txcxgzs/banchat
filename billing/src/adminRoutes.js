@@ -1,11 +1,18 @@
 const crypto = require('crypto');
 const { BillingError, fulfillOrder, refundHold, mergeUnifiedLedger } = require('./ledger');
+const { normalizeExtraParams } = require('./imageService');
 
 function maskSecret(val) {
   const s = String(val || '');
   if (!s) return '';
   if (s.length <= 8) return '***';
   return `${s.slice(0, 4)}***${s.slice(-4)}`;
+}
+
+function resolveChannelDialect(type, rawDialect) {
+  const raw = String(rawDialect || '').trim();
+  if (raw === 'venice' || raw === 'openai') return raw;
+  return String(type || '').trim() === 'venice' ? 'venice' : 'openai';
 }
 
 function sanitizeChannel(c) {
@@ -149,6 +156,16 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         throw new BillingError('INVALID_INPUT', '渠道名称和 BaseURL 不能为空');
       }
       const id = String(req.body?.id || '').trim() || `ch_${crypto.randomBytes(4).toString('hex')}`;
+      const type = String(req.body?.type || 'openai').trim();
+      let apiKey = String(req.body?.apiKey || '').trim();
+      // Clone support: reuse the source channel's stored key when none is supplied
+      // (the sanitized list response never contains the raw key).
+      const cloneOf = String(req.body?.cloneOf || '').trim();
+      if (!apiKey && cloneOf) {
+        const channels = await store.listChannels({ activeOnly: false });
+        const source = channels.find((c) => c.id === cloneOf);
+        if (source?.apiKey) apiKey = source.apiKey;
+      }
       const models = Array.isArray(req.body?.models)
         ? req.body.models
         : String(req.body?.models || '')
@@ -177,11 +194,13 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       const saved = await store.upsertChannel({
         id,
         name,
-        type: String(req.body?.type || 'openai').trim(),
+        type,
+        dialect: resolveChannelDialect(type, req.body?.dialect),
         baseUrl,
-        apiKey: String(req.body?.apiKey || '').trim(),
+        apiKey,
         models,
         modelMapping,
+        extraParams: normalizeExtraParams(req.body?.extraParams),
         priority: Number(req.body?.priority ?? 10),
         weight: Number(req.body?.weight ?? 100),
         enabled: req.body?.enabled !== false,
@@ -213,9 +232,11 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
           id: item.id || `ch_${crypto.randomBytes(4).toString('hex')}`,
           name,
           type: item.type || 'openai',
+          dialect: resolveChannelDialect(item.type, item.dialect),
           baseUrl,
           apiKey: String(item.apiKey || '').trim(),
           models,
+          extraParams: normalizeExtraParams(item.extraParams),
           priority: Number(item.priority ?? 10),
           weight: Number(item.weight ?? 100),
           enabled: item.enabled !== false,
@@ -223,6 +244,110 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         saved.push(sanitizeChannel(doc));
       }
       res.status(201).json({ imported: saved.length, channels: saved });
+    }),
+  );
+
+  // Fetch the model list directly from an upstream (used by the admin "获取模型"
+  // button before a channel exists in the pool). `kind` filters by the upstream's
+  // declared model type: 'text' (default, chat) or 'image' (generation models).
+  // Untyped upstreams (plain OpenAI relays) are treated as matching either kind.
+  app.post(
+    '/billing/admin/channels/upstream-models',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const baseUrl = String(req.body?.baseUrl || '').trim().replace(/\/+$/, '');
+      if (!baseUrl) {
+        throw new BillingError('INVALID_INPUT', '请先填写渠道 BaseURL');
+      }
+      const kind = String(req.body?.kind || 'text') === 'image' ? 'image' : 'text';
+      const channelId = String(req.body?.channelId || '').trim();
+      let apiKey = String(req.body?.apiKey || '').trim();
+      if (!apiKey && channelId) {
+        const channels = await store.listChannels({ activeOnly: false });
+        apiKey = channels.find((c) => c.id === channelId)?.apiKey || '';
+      }
+      const url = baseUrl.endsWith('/models') ? baseUrl : `${baseUrl}/models`;
+      try {
+        const resp = await fetch(url, {
+          headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!resp.ok) {
+          return res.status(502).json({ error: 'UPSTREAM_ERROR', message: `上游返回 HTTP ${resp.status}` });
+        }
+        const data = await resp.json();
+        const matchesKind = (type) => {
+          if (!type) return true; // untyped relay: assume it serves everything it lists
+          return kind === 'image' ? type === 'image' : type === 'text';
+        };
+        const models = Array.isArray(data?.data)
+          ? data.data
+              .filter((m) => m && m.id && matchesKind(m.type))
+              .map((m) => m.id)
+          : [];
+        return res.json({ models });
+      } catch (err) {
+        return res.status(502).json({ error: 'UPSTREAM_ERROR', message: err.message || '无法连接上游' });
+      }
+    }),
+  );
+
+  // Real chat-completion probe (NewAPI-style): goes through the channel's own
+  // upstream with its mapped model, not just a /models ping.
+  app.post(
+    '/billing/admin/channels/:id/chat-test',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const channels = await store.listChannels({ activeOnly: false });
+      const ch = channels.find((c) => c.id === req.params.id);
+      if (!ch) {
+        return res.status(404).json({ error: 'NOT_FOUND', message: '渠道不存在' });
+      }
+      const mappingKeys = ch.modelMapping && typeof ch.modelMapping === 'object' ? Object.keys(ch.modelMapping) : [];
+      const model =
+        String(req.body?.model || '').trim() ||
+        mappingKeys[0] ||
+        (Array.isArray(ch.models) && ch.models[0]) ||
+        'gpt-4o-mini';
+      const base = String(ch.baseUrl || '').replace(/\/+$/, '');
+      const endpoint = base.endsWith('/chat/completions') ? base : `${base}/chat/completions`;
+      const start = Date.now();
+      try {
+        const resp = await fetch(endpoint, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(ch.apiKey ? { Authorization: `Bearer ${ch.apiKey}` } : {}),
+          },
+          body: JSON.stringify({
+            model,
+            stream: false,
+            max_tokens: 16,
+            messages: [{ role: 'user', content: '你好，请只回复两个字：成功' }],
+          }),
+          signal: AbortSignal.timeout(20000),
+        });
+        const latencyMs = Date.now() - start;
+        if (!resp.ok) {
+          const errText = await resp.text().catch(() => '');
+          const error = `HTTP ${resp.status}: ${errText.slice(0, 160)}`;
+          await store.updateChannelTest(ch.id, { ok: false, latencyMs, error });
+          return res.json({ ok: false, latencyMs, model, error });
+        }
+        const data = await resp.json();
+        const sample = String(
+          data?.choices?.[0]?.message?.content ??
+            data?.choices?.[0]?.text ??
+            data?.error?.message ??
+            '',
+        ).trim();
+        await store.updateChannelTest(ch.id, { ok: true, latencyMs, error: '' });
+        return res.json({ ok: true, latencyMs, model, sample });
+      } catch (err) {
+        const latencyMs = Date.now() - start;
+        await store.updateChannelTest(ch.id, { ok: false, latencyMs, error: err.message });
+        return res.json({ ok: false, latencyMs, model, error: err.message });
+      }
     }),
   );
 
@@ -356,6 +481,9 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         baseCredits,
         upstreamModel: String(req.body?.upstreamModel || '').trim(),
         upstreamUrl: String(req.body?.upstreamUrl || '').trim(),
+        channelId: String(req.body?.channelId || '').trim(),
+        dialect: String(req.body?.dialect || '').trim() === 'venice' ? 'venice' : String(req.body?.dialect || '').trim() === 'openai' ? 'openai' : '',
+        extraParams: normalizeExtraParams(req.body?.extraParams),
         apiKey: String(req.body?.apiKey || '').trim(),
         enabled: req.body?.enabled !== false,
         sortOrder: Number(req.body?.sortOrder ?? 10),
@@ -628,6 +756,25 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       if (typeof req.body?.epayPid === 'string') patch.epayPid = req.body.epayPid.trim();
       if (typeof req.body?.epayKey === 'string' && req.body.epayKey.trim()) {
         patch.epayKey = req.body.epayKey.trim();
+      }
+      // Model-level membership gating: { "<modelId|specName>": ["groupA", ...] }.
+      // Enforced by the LibreChat-side billing gate middleware; empty object = no gating.
+      if (req.body?.premiumModels !== undefined) {
+        let pm = req.body.premiumModels;
+        if (typeof pm === 'string') {
+          try {
+            pm = JSON.parse(pm);
+          } catch {
+            throw new BillingError('INVALID_INPUT', '会员专属模型配置必须是合法 JSON');
+          }
+        }
+        if (pm === null || pm === undefined) {
+          pm = {};
+        }
+        if (typeof pm !== 'object' || Array.isArray(pm)) {
+          throw new BillingError('INVALID_INPUT', '会员专属模型配置格式错误（应为对象）');
+        }
+        patch.premiumModels = pm;
       }
       if (typeof req.body?.allowRegistration === 'boolean') patch.allowRegistration = req.body.allowRegistration;
       if (typeof req.body?.requireInviteCode === 'boolean') patch.requireInviteCode = req.body.requireInviteCode;
