@@ -10,6 +10,7 @@ import {
   OGDialogFooter,
   OGDialogHeader,
   OGDialogTitle,
+  Spinner,
   Switch,
   Textarea,
 } from '@librechat/client';
@@ -17,6 +18,7 @@ import {
   Activity,
   Copy,
   Cpu,
+  Download,
   Gauge,
   LayoutGrid,
   List,
@@ -140,6 +142,14 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
   const [modalOpen, setModalOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
   const [priceModalOpen, setPriceModalOpen] = useState(false);
+  const [batchPricingOpen, setBatchPricingOpen] = useState(false);
+  const [batchPricingText, setBatchPricingText] = useState('');
+  const [batchPricingBusy, setBatchPricingBusy] = useState(false);
+  const [fromChannelOpen, setFromChannelOpen] = useState(false);
+  const [fromChannelId, setFromChannelId] = useState('');
+  const [fromChannelIn, setFromChannelIn] = useState('0.002');
+  const [fromChannelOut, setFromChannelOut] = useState('0.002');
+  const [fromChannelBusy, setFromChannelBusy] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget | null>(null);
   const [batchText, setBatchText] = useState('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -458,6 +468,97 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
     }
   };
 
+  /** Paste-import: whole JSON array, or one rule per line "model, in, out[, fixed]". */
+  const parseBatchPricing = (text: string): { model: string; inputMultiplier: number; outputMultiplier: number; fixedCredits: number }[] => {
+    const trimmed = text.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      const parsed = JSON.parse(trimmed);
+      if (!Array.isArray(parsed)) throw new Error('JSON 顶层必须是数组');
+      return parsed.map((r: any) => ({
+        model: String(r.model ?? '').trim(),
+        inputMultiplier: Number(r.inputMultiplier),
+        outputMultiplier: Number(r.outputMultiplier),
+        fixedCredits: Number(r.fixedCredits ?? 0) || 0,
+      }));
+    }
+    return trimmed
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split(/[,|\t]/).map((s) => s.trim());
+        return {
+          model: parts[0] ?? '',
+          inputMultiplier: Number(parts[1]),
+          outputMultiplier: Number(parts[2]),
+          fixedCredits: Number(parts[3] ?? 0) || 0,
+        };
+      });
+  };
+
+  const handleBatchPricingImport = async () => {
+    let rules: ReturnType<typeof parseBatchPricing>;
+    try {
+      rules = parseBatchPricing(batchPricingText);
+    } catch (err: any) {
+      notify(`解析失败：${err.message}`, true);
+      return;
+    }
+    const valid = rules.filter((r) => r.model && Number.isFinite(r.inputMultiplier) && Number.isFinite(r.outputMultiplier));
+    if (valid.length === 0) {
+      notify('没有可导入的规则（检查模型名和倍率）', true);
+      return;
+    }
+    setBatchPricingBusy(true);
+    try {
+      const res = await api('/billing/admin/pricing/batch', {
+        method: 'POST',
+        body: JSON.stringify({ rules: valid }),
+      });
+      const skippedNote = res.skipped?.length ? `，跳过 ${res.skipped.length} 条` : '';
+      notify(`批量导入完成：${res.saved} 条${skippedNote}`);
+      setBatchPricingText('');
+      setBatchPricingOpen(false);
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    } finally {
+      setBatchPricingBusy(false);
+    }
+  };
+
+  const handleGenerateFromChannel = async () => {
+    if (!fromChannelId) {
+      notify('请选择渠道', true);
+      return;
+    }
+    const inputMultiplier = Number(fromChannelIn);
+    const outputMultiplier = Number(fromChannelOut);
+    if (!Number.isFinite(inputMultiplier) || !Number.isFinite(outputMultiplier)) {
+      notify('默认倍率必须是数字', true);
+      return;
+    }
+    setFromChannelBusy(true);
+    try {
+      const res = await api('/billing/admin/pricing/from-channel', {
+        method: 'POST',
+        body: JSON.stringify({ channelId: fromChannelId, inputMultiplier, outputMultiplier }),
+      });
+      notify(
+        res.createdCount > 0
+          ? `已为 ${res.createdCount} 个新模型生成规则（渠道共 ${res.channelModels} 个模型，已有规则的不动）`
+          : `渠道的 ${res.channelModels} 个模型都已有规则，无需生成`,
+      );
+      setFromChannelOpen(false);
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    } finally {
+      setFromChannelBusy(false);
+    }
+  };
+
   const confirmDelete = async () => {
     if (!deleteTarget) return;
     try {
@@ -481,6 +582,42 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
       load();
     } catch (err: any) {
       notify(err.message, true);
+    }
+  };
+
+  // --- One-click image-store import from an image-type channel ---
+  const [storeImportTarget, setStoreImportTarget] = useState<any | null>(null);
+  const [storeImportCredits, setStoreImportCredits] = useState('20');
+  const [storeImportBusy, setStoreImportBusy] = useState(false);
+
+  const handleImportToStore = async () => {
+    if (!storeImportTarget) return;
+    setStoreImportBusy(true);
+    try {
+      const fetched = await api('/billing/admin/channels/upstream-models', {
+        method: 'POST',
+        body: JSON.stringify({ channelId: storeImportTarget.id, kind: 'image' }),
+      });
+      const models: string[] = fetched.models || [];
+      if (models.length === 0) {
+        notify('该渠道未返回生图模型', true);
+        return;
+      }
+      const res = await api('/billing/admin/image-models/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          channelId: storeImportTarget.id,
+          models,
+          baseCredits: Number(storeImportCredits) || 20,
+        }),
+      });
+      const skippedNote = res.skipped?.length ? `，跳过已存在 ${res.skipped.length} 个` : '';
+      notify(`已导入 ${res.imported} 个到生图商店${skippedNote}`);
+      setStoreImportTarget(null);
+    } catch (err: any) {
+      notify(err.message, true);
+    } finally {
+      setStoreImportBusy(false);
     }
   };
 
@@ -685,6 +822,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                         <Button size="icon-sm" variant="ghost" title="复制渠道" onClick={() => handleClone(ch)}>
                           <Copy className="size-3.5" />
                         </Button>
+                        {['image', 'venice', 'flux'].includes(ch.type || 'openai') && (
+                          <Button
+                            size="icon-sm"
+                            variant="ghost"
+                            title="一键导入生图商店"
+                            onClick={() => setStoreImportTarget(ch)}
+                          >
+                            <Download className="size-3.5" />
+                          </Button>
+                        )}
                         <Button size="icon-sm" variant="ghost" title="编辑" onClick={() => openEditChannel(ch)}>
                           <Pencil className="size-3.5" />
                         </Button>
@@ -848,6 +995,16 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                           <Button size="icon-sm" variant="ghost" title="复制渠道" onClick={() => handleClone(ch)}>
                             <Copy className="size-3.5" />
                           </Button>
+                          {['image', 'venice', 'flux'].includes(ch.type || 'openai') && (
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              title="一键导入生图商店"
+                              onClick={() => setStoreImportTarget(ch)}
+                            >
+                              <Download className="size-3.5" />
+                            </Button>
+                          )}
                           <Button size="icon-sm" variant="ghost" onClick={() => openEditChannel(ch)}>
                             <Pencil className="size-3.5" />
                           </Button>
@@ -880,28 +1037,43 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
       <Panel className="overflow-hidden p-0">
         <div className="border-border-light flex items-center justify-between border-b px-5 py-3.5">
           <div>
-            <h3 className="text-text-primary text-sm font-semibold">模型倍率与上游成本基线</h3>
-            <p className="text-text-secondary text-xs">配置模型输入/输出倍率、单次固定扣费及每千 Token 上游采购成本</p>
+            <h3 className="text-text-primary text-sm font-semibold">
+              模型倍率与上游成本基线
+              {pricing.length > 0 && (
+                <span className="text-text-secondary ms-2 text-xs tabular-nums">已配置 {pricing.length} 条</span>
+              )}
+            </h3>
+            <p className="text-text-secondary text-xs">倍率为积分/token（每 1K 扣 2 = 填 0.002）；扣费与展示共用此表</p>
           </div>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={() => {
-              setPriceForm({
-                model: '',
-                inputMultiplier: '1',
-                outputMultiplier: '1',
-                fixedCredits: '0',
-                costPer1kInput: '0',
-                costPer1kOutput: '0',
-              });
-              setPriceModalOpen(true);
-            }}
-            className="gap-1 text-xs"
-          >
-            <Plus className="size-3.5" />
-            添加规则
-          </Button>
+          <div className="flex shrink-0 items-center gap-2">
+            <Button size="sm" variant="outline" onClick={() => setFromChannelOpen(true)} className="gap-1 text-xs">
+              <Cpu className="size-3.5" />
+              从渠道生成
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => setBatchPricingOpen(true)} className="gap-1 text-xs">
+              <Upload className="size-3.5" />
+              批量导入
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                setPriceForm({
+                  model: '',
+                  inputMultiplier: '1',
+                  outputMultiplier: '1',
+                  fixedCredits: '0',
+                  costPer1kInput: '0',
+                  costPer1kOutput: '0',
+                });
+                setPriceModalOpen(true);
+              }}
+              className="gap-1 text-xs"
+            >
+              <Plus className="size-3.5" />
+              添加规则
+            </Button>
+          </div>
         </div>
         {pricing.length > 0 ? (
           <div className="overflow-x-auto">
@@ -1173,6 +1345,81 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
         </OGDialogContent>
       </OGDialog>
 
+      {/* Batch Pricing Import Modal */}
+      <OGDialog open={batchPricingOpen} onOpenChange={setBatchPricingOpen}>
+        <OGDialogContent className="w-11/12 max-w-lg p-5">
+          <OGDialogHeader>
+            <OGDialogTitle>批量导入定价规则</OGDialogTitle>
+            <OGDialogDescription>每行一条：模型, 输入倍率, 输出倍率[, 固定扣费]；倍率为积分/token</OGDialogDescription>
+          </OGDialogHeader>
+          <div className="mt-3 space-y-3 text-xs">
+            <Textarea
+              rows={8}
+              variant="code"
+              value={batchPricingText}
+              onChange={(e) => setBatchPricingText(e.target.value)}
+              placeholder={'tvx-claude-sonnet, 0.003, 0.015\nvenice-dolphin, 0.002, 0.009, 0\n也支持整段 JSON 数组：[{"model":"...","inputMultiplier":0.003,"outputMultiplier":0.015}]'}
+            />
+            <OGDialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setBatchPricingOpen(false)}>
+                取消
+              </Button>
+              <Button type="button" size="sm" disabled={batchPricingBusy} onClick={handleBatchPricingImport}>
+                {batchPricingBusy ? '导入中...' : '开始导入'}
+              </Button>
+            </OGDialogFooter>
+          </div>
+        </OGDialogContent>
+      </OGDialog>
+
+      {/* Generate Pricing From Channel Modal */}
+      <OGDialog open={fromChannelOpen} onOpenChange={setFromChannelOpen}>
+        <OGDialogContent className="w-11/12 max-w-md p-5">
+          <OGDialogHeader>
+            <OGDialogTitle>从渠道生成定价规则</OGDialogTitle>
+            <OGDialogDescription>
+              为渠道绑定的模型批量补建默认倍率；已有规则的模型不会被动
+            </OGDialogDescription>
+          </OGDialogHeader>
+          <div className="mt-3 space-y-3 text-xs">
+            <div>
+              <label className="text-text-secondary mb-1 block">渠道</label>
+              <Dropdown
+                value={fromChannelId}
+                onChange={setFromChannelId}
+                variant="field"
+                ariaLabel="选择渠道"
+                options={[
+                  { value: '', label: '选择渠道...' },
+                  ...channels.map((c) => ({ value: c.id, label: `${c.name} · ${c.baseUrl.replace(/^https?:\/\//, '').slice(0, 28)}` })),
+                ]}
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-text-secondary mb-1 block">默认输入倍率（积分/token）</label>
+                <Input type="number" step="0.001" value={fromChannelIn} onChange={(e) => setFromChannelIn(e.target.value)} />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block">默认输出倍率（积分/token）</label>
+                <Input type="number" step="0.001" value={fromChannelOut} onChange={(e) => setFromChannelOut(e.target.value)} />
+              </div>
+            </div>
+            <p className="text-text-muted text-[11px]">
+              例：每 1K tokens 扣 2 积分 = 填 0.002。生成后可在表格里逐条微调。
+            </p>
+            <OGDialogFooter>
+              <Button type="button" variant="outline" size="sm" onClick={() => setFromChannelOpen(false)}>
+                取消
+              </Button>
+              <Button type="button" size="sm" disabled={fromChannelBusy} onClick={handleGenerateFromChannel}>
+                {fromChannelBusy ? '生成中...' : '生成规则'}
+              </Button>
+            </OGDialogFooter>
+          </div>
+        </OGDialogContent>
+      </OGDialog>
+
       {/* Pricing Modal */}
       <OGDialog open={priceModalOpen} onOpenChange={setPriceModalOpen}>
         <OGDialogContent className="w-11/12 max-w-md p-5">
@@ -1264,6 +1511,37 @@ export function ChannelsTab({ api, notify }: AdminTabProps) {
                 }}
               >
                 保存
+              </Button>
+            </OGDialogFooter>
+          </div>
+        </OGDialogContent>
+      </OGDialog>
+
+      {/* Image-store import dialog */}
+      <OGDialog open={Boolean(storeImportTarget)} onOpenChange={(v) => !v && setStoreImportTarget(null)}>
+        <OGDialogContent className="w-11/12 max-w-sm p-5">
+          <OGDialogHeader>
+            <OGDialogTitle>导入生图商店</OGDialogTitle>
+            <OGDialogDescription>
+              从「{storeImportTarget?.name}」拉取生图模型并按下方单价导入；已存在的模型会自动跳过。
+            </OGDialogDescription>
+          </OGDialogHeader>
+          <div className="mt-3 space-y-3 text-xs">
+            <div>
+              <label className="text-text-secondary mb-1 block">默认单张积分</label>
+              <Input
+                type="number"
+                min="1"
+                value={storeImportCredits}
+                onChange={(e) => setStoreImportCredits(e.target.value)}
+              />
+            </div>
+            <OGDialogFooter>
+              <Button variant="outline" size="sm" onClick={() => setStoreImportTarget(null)}>
+                取消
+              </Button>
+              <Button size="sm" disabled={storeImportBusy} onClick={handleImportToStore}>
+                {storeImportBusy ? <Spinner className="size-4" /> : '拉取并导入'}
               </Button>
             </OGDialogFooter>
           </div>

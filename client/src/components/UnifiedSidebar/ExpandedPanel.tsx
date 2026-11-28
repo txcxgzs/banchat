@@ -1,7 +1,7 @@
 import { memo, useCallback, Suspense } from 'react';
 import { Coins, Sparkles, SquarePen } from 'lucide-react';
 import { useSetAtom } from 'jotai';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Skeleton, Sidebar, Button, TooltipAnchor } from '@librechat/client';
 import type { NavLink } from '~/common';
 import { useShortcutAriaKey, useShortcutHint } from '~/hooks/useKeyboardShortcuts';
@@ -11,7 +11,7 @@ import { CLOSE_SIDEBAR_ID } from '~/components/Chat/Menus/OpenSidebar';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
-import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
+import { redeemModalOpenAtom } from '~/store/banchatModals';
 import { useLocalize } from '~/hooks';
 
 const AccountSettings = lazyWithRecovery(() => import('~/components/Nav/AccountSettings'));
@@ -143,10 +143,10 @@ function ExpandedPanel({
   const localize = useLocalize();
   const tooltipSide = inlineSide(useDirection(), 'end');
   const location = useLocation();
+  const navigate = useNavigate();
   const { active, setActive } = useActivePanel();
   const effectiveActive = resolveActivePanel(active, links);
   const isInsightsRoute = location.pathname.startsWith('/insights');
-  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
   const setShowRedeem = useSetAtom(redeemModalOpenAtom);
 
   const toggleLabel = expanded ? 'com_nav_close_sidebar' : 'com_nav_open_sidebar';
@@ -185,7 +185,7 @@ function ExpandedPanel({
             variant="nav"
             aria-label="AI 生图工作台"
             className="h-9 w-9 rounded-lg"
-            onClick={() => setShowImageStudio(true)}
+            onClick={() => navigate('/studio')}
           >
             <Sparkles className="h-5 w-5 text-amber-500" aria-hidden="true" />
           </Button>

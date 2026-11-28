@@ -1,4 +1,5 @@
 const express = require('express');
+const verifyEmailCode = require('~/server/middleware/verifyEmailCode');
 const {
   limiterCache,
   requirePreAuthTenantContext,
@@ -103,6 +104,7 @@ router.post(
   middleware.checkBan,
   middleware.checkInviteUser,
   middleware.validateRegistration,
+  verifyEmailCode(),
   registrationController,
 );
 router.post(

@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const { BillingError, fulfillOrder, refundHold, mergeUnifiedLedger } = require('./ledger');
 const { normalizeExtraParams } = require('./imageService');
+const { normalizeEmail } = require('./emailCodes');
 
 function maskSecret(val) {
   const s = String(val || '');
@@ -34,6 +35,14 @@ function sanitizeSettings(s = {}) {
     imageUpstreamKey: undefined,
     hasImageUpstreamKey: Boolean(s.imageUpstreamKey),
     imageUpstreamKeyMasked: maskSecret(s.imageUpstreamKey),
+    smtp: s.smtp
+      ? {
+          ...s.smtp,
+          pass: undefined,
+          hasPass: Boolean(s.smtp.pass),
+          passMasked: maskSecret(s.smtp.pass),
+        }
+      : undefined,
   };
 }
 
@@ -435,6 +444,92 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
     }),
   );
 
+  // Batch upsert of pricing rules (the admin paste-import). Multipliers are
+  // credits per token; rules already in the table are overwritten by name.
+  app.post(
+    '/billing/admin/pricing/batch',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const rules = Array.isArray(req.body?.rules) ? req.body.rules.slice(0, 500) : [];
+      if (rules.length === 0) {
+        throw new BillingError('INVALID_INPUT', '请提供至少一条规则');
+      }
+      const savedModels = [];
+      const skipped = [];
+      for (const rule of rules) {
+        const model = String(rule?.model || '').trim();
+        if (!model) {
+          skipped.push({ model: '(空)', reason: '缺少模型名' });
+          continue;
+        }
+        const inputMultiplier = Number(rule?.inputMultiplier);
+        const outputMultiplier = Number(rule?.outputMultiplier);
+        if (
+          !Number.isFinite(inputMultiplier) ||
+          !Number.isFinite(outputMultiplier) ||
+          inputMultiplier < 0 ||
+          outputMultiplier < 0
+        ) {
+          skipped.push({ model, reason: '倍率不是有效数字' });
+          continue;
+        }
+        await store.upsertModelPricing({
+          model,
+          inputMultiplier,
+          outputMultiplier,
+          fixedCredits: Math.max(0, Number(rule?.fixedCredits ?? 0) || 0),
+          costPer1kInput: Math.max(0, Number(rule?.costPer1kInput ?? 0) || 0),
+          costPer1kOutput: Math.max(0, Number(rule?.costPer1kOutput ?? 0) || 0),
+        });
+        savedModels.push(model);
+      }
+      res.json({ saved: savedModels.length, savedModels, skipped });
+    }),
+  );
+
+  // Generate default pricing rules for every model a channel serves that does
+  // not have a rule yet (NewAPI-style "为渠道模型补价").
+  app.post(
+    '/billing/admin/pricing/from-channel',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const channelId = String(req.body?.channelId || '').trim();
+      const inputMultiplier = Number(req.body?.inputMultiplier);
+      const outputMultiplier = Number(req.body?.outputMultiplier);
+      if (!channelId) {
+        throw new BillingError('INVALID_INPUT', '请选择渠道');
+      }
+      if (!Number.isFinite(inputMultiplier) || !Number.isFinite(outputMultiplier) || inputMultiplier < 0 || outputMultiplier < 0) {
+        throw new BillingError('INVALID_INPUT', '默认倍率必须是有效数字');
+      }
+      const channels = await store.listChannels({ activeOnly: false });
+      const channel = channels.find((c) => c.id === channelId);
+      if (!channel) {
+        throw new BillingError('NOT_FOUND', '渠道不存在', 404);
+      }
+      const mapping = channel.modelMapping && typeof channel.modelMapping === 'object' ? channel.modelMapping : {};
+      const listed = Array.isArray(channel.models) ? channel.models : [];
+      const channelModels = [...new Set([...Object.keys(mapping), ...listed])];
+      if (channelModels.length === 0) {
+        throw new BillingError('INVALID_INPUT', '该渠道没有绑定任何模型（先在渠道里填写或拉取模型）');
+      }
+      const existing = new Set((await store.listModelPricing()).map((p) => p.model));
+      const created = [];
+      for (const model of channelModels) {
+        if (existing.has(model)) continue;
+        await store.upsertModelPricing({
+          model,
+          inputMultiplier,
+          outputMultiplier,
+          fixedCredits: 0,
+        });
+        existing.add(model);
+        created.push(model);
+      }
+      res.json({ created, createdCount: created.length, channelModels: channelModels.length });
+    }),
+  );
+
   app.delete(
     '/billing/admin/pricing/:model',
     requireAdmin,
@@ -507,6 +602,56 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
         return res.status(404).json({ error: 'NOT_FOUND', message: '模型不存在' });
       }
       res.json({ ok: true });
+    }),
+  );
+
+  // One-click import: turn a channel's model list into storefront entries.
+  // Each import binds channelId (routing follows the bound channel, including
+  // its dialect and extraParams) so a newly connected upstream is sellable in
+  // the Studio without hand-creating every row.
+  app.post(
+    '/billing/admin/image-models/import',
+    requireAdmin,
+    asyncHandler(async (req, res) => {
+      const channelId = String(req.body?.channelId || '').trim();
+      const models = Array.isArray(req.body?.models) ? req.body.models.map((m) => String(m).trim()).filter(Boolean) : [];
+      if (!channelId || models.length === 0) {
+        throw new BillingError('INVALID_INPUT', '请提供渠道和要导入的模型列表');
+      }
+      const channels = await store.listChannels({ activeOnly: false });
+      const channel = channels.find((c) => c.id === channelId);
+      if (!channel) {
+        throw new BillingError('NOT_FOUND', '渠道不存在', 404);
+      }
+      const baseCredits = Math.max(1, Number(req.body?.baseCredits ?? 20) || 20);
+      const badge = String(req.body?.badge || '通用').trim() || '通用';
+      const existingIds = new Set(
+        (await store.listImageModels({ activeOnly: false })).map((m) => m.id),
+      );
+      const imported = [];
+      const skipped = [];
+      for (const model of models.slice(0, 200)) {
+        const id = model.toLowerCase().replace(/[^a-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '');
+        if (!id) continue;
+        if (existingIds.has(id)) {
+          skipped.push(model);
+          continue;
+        }
+        existingIds.add(id);
+        const saved = await store.upsertImageModel({
+          id,
+          name: model,
+          badge,
+          baseCredits,
+          upstreamModel: model,
+          channelId,
+          dialect: channel.dialect || '',
+          extraParams: channel.extraParams && typeof channel.extraParams === 'object' ? channel.extraParams : {},
+          enabled: true,
+        });
+        imported.push(saved);
+      }
+      res.json({ imported: imported.length, skipped });
     }),
   );
 
@@ -787,6 +932,33 @@ function registerAdminRoutes(app, { store, requireAdmin, asyncHandler }) {
       }
       if (Array.isArray(req.body?.blockedTerms)) {
         patch.blockedTerms = req.body.blockedTerms.map((t) => String(t).trim()).filter(Boolean);
+      }
+      // Registration email verification: SMTP config + code requirement + a
+      // domain suffix whitelist (empty list = every domain allowed).
+      if (req.body?.smtp !== undefined) {
+        const raw = req.body.smtp || {};
+        const current = (await store.getSettings()).smtp || {};
+        const smtp = {
+          host: String(raw.host ?? current.host ?? '').trim(),
+          port: Math.min(65535, Math.max(1, Number(raw.port ?? current.port ?? 465) || 465)),
+          secure: raw.secure !== undefined ? Boolean(raw.secure) : current.secure !== false,
+          user: String(raw.user ?? current.user ?? '').trim(),
+          from: String(raw.from ?? current.from ?? '').trim(),
+        };
+        if (typeof raw.pass === 'string' && raw.pass.trim()) {
+          smtp.pass = raw.pass.trim();
+        } else if (current.pass) {
+          smtp.pass = current.pass;
+        }
+        patch.smtp = smtp;
+      }
+      if (typeof req.body?.requireEmailCode === 'boolean') {
+        patch.requireEmailCode = req.body.requireEmailCode;
+      }
+      if (Array.isArray(req.body?.allowedEmailDomains)) {
+        patch.allowedEmailDomains = req.body.allowedEmailDomains
+          .map((d) => normalizeEmail(d).replace(/^@/, ''))
+          .filter((d) => d && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(d));
       }
       if (Array.isArray(req.body?.landingPrompts)) {
         patch.landingPrompts = req.body.landingPrompts.map((t) => String(t).trim()).filter(Boolean).slice(0, 8);

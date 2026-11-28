@@ -378,6 +378,16 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
   const [allowRegistration, setAllowRegistration] = useState(false);
   const [requireInviteCode, setRequireInviteCode] = useState(true);
   const [premiumModelsText, setPremiumModelsText] = useState('');
+  const [requireEmailCode, setRequireEmailCode] = useState(false);
+  const [allowedEmailDomains, setAllowedEmailDomains] = useState<string[]>([]);
+  const [newDomain, setNewDomain] = useState('');
+  const [smtpHost, setSmtpHost] = useState('');
+  const [smtpPort, setSmtpPort] = useState('465');
+  const [smtpSecure, setSmtpSecure] = useState(true);
+  const [smtpUser, setSmtpUser] = useState('');
+  const [smtpPass, setSmtpPass] = useState('');
+  const [smtpPassMasked, setSmtpPassMasked] = useState('');
+  const [smtpFrom, setSmtpFrom] = useState('');
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -403,6 +413,15 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
         setRequireInviteCode(s.requireInviteCode !== false);
         const pm = s.premiumModels;
         setPremiumModelsText(pm && typeof pm === 'object' && Object.keys(pm).length > 0 ? JSON.stringify(pm, null, 2) : '');
+        setRequireEmailCode(Boolean(s.requireEmailCode));
+        setAllowedEmailDomains(Array.isArray(s.allowedEmailDomains) ? s.allowedEmailDomains : []);
+        setSmtpHost(s.smtp?.host || '');
+        setSmtpPort(String(s.smtp?.port ?? 465));
+        setSmtpSecure(s.smtp?.secure !== false);
+        setSmtpUser(s.smtp?.user || '');
+        setSmtpPass('');
+        setSmtpPassMasked(s.smtp?.passMasked || '');
+        setSmtpFrom(s.smtp?.from || '');
       })
       .catch((e) => notify(e.message, true));
   }, [api, notify]);
@@ -448,6 +467,16 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
       } else {
         payload.premiumModels = {};
       }
+      payload.smtp = {
+        host: smtpHost.trim(),
+        port: Number(smtpPort) || 465,
+        secure: smtpSecure,
+        user: smtpUser.trim(),
+        from: smtpFrom.trim(),
+        ...(smtpPass.trim() ? { pass: smtpPass.trim() } : {}),
+      };
+      payload.requireEmailCode = requireEmailCode;
+      payload.allowedEmailDomains = allowedEmailDomains.map((d) => d.trim()).filter(Boolean);
 
       const res = await api('/billing/admin/settings', {
         method: 'PUT',
@@ -458,6 +487,7 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
       if (res.settings) {
         setImageKeyMasked(res.settings.imageUpstreamKeyMasked || '');
         setEpayKeyMasked(res.settings.epayKeyMasked || '');
+        setSmtpPassMasked(res.settings.smtp?.passMasked || '');
       }
       notify('系统设置已保存');
     } catch (err: any) {
@@ -727,6 +757,96 @@ export function SettingsTab({ api, notify }: AdminTabProps) {
               <p className="text-text-muted mt-1 text-[11px]">
                 命中「模型 ID 或目录名」的对话请求会校验用户分组（分组到期自动回落 default），未授权返回 403；留空 {} 表示全部开放。
               </p>
+            </div>
+
+            <div className="border-border-light bg-surface-secondary/40 space-y-3 rounded-lg border p-4 text-xs">
+              <div className="text-text-primary text-sm font-semibold">注册邮箱验证</div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-text-primary font-medium">注册需要邮箱验证码</div>
+                  <div className="text-text-secondary text-[11px]">
+                    开启后注册表单要求输入 6 位验证码（需先配置下方 SMTP）
+                  </div>
+                </div>
+                <Switch checked={requireEmailCode} onCheckedChange={setRequireEmailCode} aria-label="注册需要邮箱验证码" />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-text-secondary mb-1 block">SMTP 服务器</label>
+                  <Input value={smtpHost} onChange={(e) => setSmtpHost(e.target.value)} placeholder="smtp.exmail.qq.com" />
+                </div>
+                <div>
+                  <label className="text-text-secondary mb-1 block">端口</label>
+                  <Input type="number" value={smtpPort} onChange={(e) => setSmtpPort(e.target.value)} placeholder="465" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="text-text-secondary mb-1 block">SMTP 用户名</label>
+                  <Input value={smtpUser} onChange={(e) => setSmtpUser(e.target.value)} placeholder="no-reply@yourdomain.com" />
+                </div>
+                <div>
+                  <label className="text-text-secondary mb-1 block">SMTP 密码</label>
+                  <Input
+                    type="password"
+                    autoComplete="new-password"
+                    value={smtpPass}
+                    onChange={(e) => setSmtpPass(e.target.value)}
+                    placeholder={smtpPassMasked ? `已保存 ${smtpPassMasked}，留空保留` : 'SMTP 授权密码'}
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-text-primary font-medium">SSL/TLS（465 端口开，587 关）</div>
+                  <div className="text-text-secondary text-[11px]">587 端口通常使用 STARTTLS，请关闭此开关</div>
+                </div>
+                <Switch checked={smtpSecure} onCheckedChange={setSmtpSecure} aria-label="SMTP SSL/TLS" />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block">发件人地址（From）</label>
+                <Input value={smtpFrom} onChange={(e) => setSmtpFrom(e.target.value)} placeholder={`no-reply@yourdomain.com`} />
+              </div>
+              <div>
+                <label className="text-text-secondary mb-1 block">邮箱后缀白名单（留空 = 不限制）</label>
+                <div className="border-border-light bg-surface-primary flex flex-wrap items-center gap-1.5 rounded-lg border p-2">
+                  {allowedEmailDomains.map((d) => (
+                    <span
+                      key={d}
+                      className="bg-surface-secondary text-text-primary inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs"
+                    >
+                      @{d}
+                      <button
+                        type="button"
+                        onClick={() => setAllowedEmailDomains(allowedEmailDomains.filter((x) => x !== d))}
+                        className="text-text-secondary hover:text-status-error"
+                        aria-label={`移除 ${d}`}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                  <Input
+                    value={newDomain}
+                    onChange={(e) => setNewDomain(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        const d = newDomain.trim().toLowerCase().replace(/^@/, '');
+                        if (d && !allowedEmailDomains.includes(d)) {
+                          setAllowedEmailDomains([...allowedEmailDomains, d]);
+                        }
+                        setNewDomain('');
+                      }
+                    }}
+                    placeholder={allowedEmailDomains.length === 0 ? '输入域名后回车，如 qq.com / gmail.com' : '继续添加...'}
+                    className="h-7 w-56 border-none bg-transparent shadow-none focus:ring-0"
+                  />
+                </div>
+                <p className="text-text-muted mt-1 text-[11px]">
+                  命中白名单（含子域名）的邮箱才能注册和获取验证码；留空表示不限制。
+                </p>
+              </div>
             </div>
 
             <div className="border-border-light bg-surface-secondary/40 space-y-3 rounded-lg border p-4 text-xs">

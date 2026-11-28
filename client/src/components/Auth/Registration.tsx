@@ -30,7 +30,7 @@ const Registration: React.FC = () => {
     register,
     handleSubmit,
     formState: { errors },
-  } = useForm<TRegisterUser>({ mode: 'onChange' });
+  } = useForm<TRegisterUser & { emailCode?: string }>({ mode: 'onChange' });
   const password = watch('password');
 
   const [errorMessage, setErrorMessage] = useState<string>('');
@@ -43,6 +43,9 @@ const Registration: React.FC = () => {
   const token = queryParams.get('token');
   const [inviteCode, setInviteCode] = useState(() => (queryParams.get('ref') || '').toUpperCase());
   const [requireInviteCode, setRequireInviteCode] = useState(false);
+  const [requireEmailCode, setRequireEmailCode] = useState(false);
+  const [codeSending, setCodeSending] = useState(false);
+  const [codeCooldown, setCodeCooldown] = useState(0);
   const validTheme = isDark(theme) ? 'dark' : 'light';
 
   useEffect(() => {
@@ -52,9 +55,19 @@ const Registration: React.FC = () => {
         if (cfg && typeof cfg.requireInviteCode === 'boolean') {
           setRequireInviteCode(cfg.requireInviteCode);
         }
+        if (cfg && typeof cfg.requireEmailCode === 'boolean') {
+          setRequireEmailCode(cfg.requireEmailCode);
+        }
       })
       .catch(() => {});
   }, []);
+
+  // Resend-cooldown ticker; parks at 0 so the button re-enables itself.
+  useEffect(() => {
+    if (codeCooldown <= 0) return;
+    const timer = setInterval(() => setCodeCooldown((c) => Math.max(0, c - 1)), 1000);
+    return () => clearInterval(timer);
+  }, [codeCooldown]);
 
   // only require captcha if we have a siteKey
   const requireCaptcha = Boolean(startupConfig?.turnstile?.siteKey);
@@ -165,9 +178,10 @@ const Registration: React.FC = () => {
             className="mt-6"
             aria-label="Registration form"
             method="POST"
-            onSubmit={handleSubmit((data: TRegisterUser) => {
+            onSubmit={handleSubmit((data) => {
               const payload = {
                 ...data,
+                emailCode: requireEmailCode ? data.emailCode : undefined,
                 token: token ?? undefined,
                 ...(inviteCode.trim() ? { inviteCode: inviteCode.trim().toUpperCase() } : {}),
               } as TRegisterUser;
@@ -210,6 +224,72 @@ const Registration: React.FC = () => {
                 message: localize('com_auth_email_pattern'),
               },
             })}
+            {requireEmailCode && (
+              <div className="mb-4">
+                <div className="relative flex items-center gap-2">
+                  <div className="relative grow">
+                    <Input
+                      colorTransition
+                      id="emailCode"
+                      type="text"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      required
+                      {...register('emailCode', {
+                        required: requireEmailCode ? '请输入邮箱验证码' : false,
+                        pattern: {
+                          value: /^\d{6}$/,
+                          message: '验证码为 6 位数字',
+                        },
+                      })}
+                      aria-invalid={!!errors.emailCode}
+                      variant="floating"
+                      placeholder=" "
+                      aria-label="邮箱验证码"
+                      data-testid="emailCode"
+                    />
+                    <label htmlFor="emailCode" className={floatingLabel}>
+                      邮箱验证码
+                    </label>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={codeSending || codeCooldown > 0 || !watch('email')}
+                    onClick={async () => {
+                      const email = (watch('email') || '').trim();
+                      if (!/\S+@\S+\.\S+/.test(email)) {
+                        setErrorMessage('请先填写有效的邮箱地址');
+                        return;
+                      }
+                      setCodeSending(true);
+                      try {
+                        const res = await fetch('/billing/auth/email-code', {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ email }),
+                        });
+                        const data = await res.json().catch(() => ({}));
+                        if (!res.ok) {
+                          setErrorMessage(data.message || '验证码发送失败');
+                          return;
+                        }
+                        setErrorMessage('');
+                        setCodeCooldown(Math.ceil((data.cooldownMs || 60000) / 1000));
+                      } catch {
+                        setErrorMessage('验证码发送失败，请稍后重试');
+                      } finally {
+                        setCodeSending(false);
+                      }
+                    }}
+                  >
+                    {codeSending ? <Spinner className="size-4" /> : codeCooldown > 0 ? `${codeCooldown}s` : '获取验证码'}
+                  </Button>
+                </div>
+                {errors.emailCode && <ErrorMessage>{errors.emailCode.message}</ErrorMessage>}
+              </div>
+            )}
             {renderInput('password', 'com_auth_password', 'password', {
               required: localize('com_auth_password_required'),
               minLength: {

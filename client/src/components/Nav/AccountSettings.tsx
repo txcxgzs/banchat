@@ -18,7 +18,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { ArchivedChatsModal } from '~/components/Nav/SettingsTabs/General/ArchivedChatsModal';
-import { imageStudioOpenAtom, redeemModalOpenAtom } from '~/store/banchatModals';
+import { redeemModalOpenAtom } from '~/store/banchatModals';
 import { filesDialogTriggerAtom, showFilesDialogAtom } from '~/store/filesDialog';
 import useDirection, { inlineSide } from '~/hooks/Nav/useDirection';
 import { useGetStartupConfig } from '~/data-provider';
@@ -114,7 +114,6 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
   const [showArchived, setShowArchived] = useState(false);
   const setShowRedeem = useSetAtom(redeemModalOpenAtom);
-  const setShowImageStudio = useSetAtom(imageStudioOpenAtom);
   const accountSettingsButtonRef = useRef<HTMLButtonElement>(null);
   /** The collapsed rail opens the menu beside it, toward the content. */
   const railSide = inlineSide(useDirection(), 'end');
@@ -162,7 +161,7 @@ function AccountSettings({ collapsed = false }: { collapsed?: boolean }) {
           privacyPolicyURL={privacyPolicyUrl}
           onShowShortcuts={() => setShowShortcutsDialog(true)}
         />
-        <Menu.MenuItem onClick={() => setShowImageStudio(true)} className="select-item text-sm">
+        <Menu.MenuItem onClick={() => navigate('/studio')} className="select-item text-sm">
           <Sparkles className="icon-md text-amber-500" aria-hidden="true" />
           AI 生图工作台
         </Menu.MenuItem>

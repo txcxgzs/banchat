@@ -2207,6 +2207,26 @@ span:has(> .spec-tag) {
   color: rgb(var(--text-muted));
 }
 
+/* Structured spec descriptions: a full-width pill row on its own line, then the
+   copy on the next line — keeps narrow menus from wrapping pills mid-text. */
+.spec-tags {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  flex-basis: 100%;
+}
+
+.spec-desc {
+  color: rgb(var(--text-muted));
+}
+
+/* Menu rows sit flush inside the rounded list; adjacent selected/hover
+   backgrounds otherwise read as one overlapping blob. */
+.rounded-theme-menu-panel [role='menuitem'],
+.rounded-theme-menu-panel [role='option'] {
+  margin-block: 1px;
+}
+
 .spec-tag--success {
   color: rgb(var(--status-success));
   background: color-mix(in srgb, rgb(var(--status-success)) 12%, transparent);

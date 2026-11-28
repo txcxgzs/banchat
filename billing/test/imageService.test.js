@@ -13,6 +13,7 @@ const {
   callVeniceImageApi,
   veniceImageEndpoint,
   isVeniceDialect,
+  assertPublicHttpUrl,
   recoverStaleImageTasks,
   startImageGeneration,
   persistImageItemAsync,
@@ -484,4 +485,22 @@ test('startImageGeneration admits member groups for premium image models', async
   });
   assert.equal(task.status, 'processing');
   assert.equal(task.modelId, 'luxify-v7');
+});
+
+test('assertPublicHttpUrl rejects non-http, loopback, and private targets', async () => {
+  await assert.rejects(() => assertPublicHttpUrl('ftp://example.com/a.png'), /http\/https/);
+  await assert.rejects(() => assertPublicHttpUrl('file:///etc/passwd'), /http\/https/);
+  await assert.rejects(() => assertPublicHttpUrl('http://localhost/a.png'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('http://127.0.0.1:8080/a.png'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('http://[::1]/a.png'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('http://169.254.169.254/latest/meta-data'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('http://10.1.2.3/a.png'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('http://192.168.1.10/a.png'), /内网/);
+  await assert.rejects(() => assertPublicHttpUrl('not-a-url'), /无效/);
+});
+
+test('assertPublicHttpUrl admits public http(s) targets', async () => {
+  // IP literal in public space: deterministic without DNS.
+  await assert.doesNotReject(() => assertPublicHttpUrl('https://93.184.216.34/a.png'));
+  await assert.doesNotReject(() => assertPublicHttpUrl('https://8.8.8.8/a.png'));
 });

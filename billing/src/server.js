@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const jwt = require('jsonwebtoken');
+const nodemailer = require('nodemailer');
 const { MongoClient } = require('mongodb');
 const { MongoStore } = require('./mongoStore');
 const { recoverStaleImageTasks, cleanupExpiredStagingFiles } = require('./imageService');
@@ -8,6 +9,17 @@ const { buildEpaySubmitUrl, verifyEpaySign } = require('./epay');
 const { registerImageRoutes } = require('./imageRoutes');
 const { registerAdminRoutes } = require('./adminRoutes');
 const { registerGatewayRoutes } = require('./gatewayRoutes');
+const {
+  CODE_TTL_MS,
+  RESEND_COOLDOWN_MS,
+  MAX_ATTEMPTS,
+  normalizeEmail,
+  isValidEmail,
+  isEmailDomainAllowed,
+  generateEmailCode,
+  hashEmailCode,
+} = require('./emailCodes');
+const { getTransporter, buildVerificationMail } = require('./mailer');
 const {
   BillingError,
   holdCredits,
@@ -191,9 +203,64 @@ async function main() {
         announcement: s.announcement || '',
         allowRegistration: Boolean(s.allowRegistration),
         requireInviteCode: s.requireInviteCode !== false,
+        requireEmailCode: Boolean(s.requireEmailCode),
         landingPrompts: Array.isArray(s.landingPrompts) && s.landingPrompts.length ? s.landingPrompts : DEFAULT_LANDING_PROMPTS,
         imageTemplates: Array.isArray(s.imageTemplates) && s.imageTemplates.length ? s.imageTemplates : DEFAULT_IMAGE_TEMPLATES,
       });
+    }),
+  );
+
+  // Registration email verification codes. Public (pre-auth) but heavily
+  // rate-limited; the domain whitelist and SMTP config live in admin settings.
+  app.post(
+    '/billing/auth/email-code',
+    rateLimit,
+    asyncHandler(async (req, res) => {
+      const email = normalizeEmail(req.body?.email);
+      if (!isValidEmail(email)) {
+        throw new BillingError('INVALID_EMAIL', '请输入有效的邮箱地址');
+      }
+      const settings = await store.getSettings();
+      const domains = Array.isArray(settings.allowedEmailDomains) ? settings.allowedEmailDomains : [];
+      if (domains.length > 0 && !isEmailDomainAllowed(email, domains)) {
+        throw new BillingError('EMAIL_DOMAIN_NOT_ALLOWED', '该邮箱后缀不在允许注册的范围内');
+      }
+      const transporter = getTransporter(settings, nodemailer);
+      if (!transporter) {
+        throw new BillingError('MAIL_NOT_CONFIGURED', '邮件服务未配置，请联系管理员或使用邀请码注册', 503);
+      }
+
+      const last = await store.findLastEmailCode(email);
+      if (last && Date.now() - new Date(last.createdAt).getTime() < RESEND_COOLDOWN_MS) {
+        const waitMs = RESEND_COOLDOWN_MS - (Date.now() - new Date(last.createdAt).getTime());
+        throw new BillingError('CODE_COOLDOWN', `发送太频繁，请 ${Math.ceil(waitMs / 1000)} 秒后重试`, 429);
+      }
+
+      const code = generateEmailCode();
+      const now = new Date();
+      await store.createEmailCode({
+        email,
+        codeHash: hashEmailCode(code, email),
+        attempts: 0,
+        consumedAt: null,
+        expiresAt: new Date(now.getTime() + CODE_TTL_MS),
+        createdAt: now,
+      });
+
+      const mail = buildVerificationMail({
+        smtpFrom: settings.smtp?.from || settings.smtp?.user,
+        siteName: settings.siteName,
+        email,
+        code,
+      });
+      try {
+        await transporter.sendMail(mail);
+      } catch (err) {
+        console.error('[email-code] send failed:', err?.message || err);
+        throw new BillingError('MAIL_SEND_FAILED', '验证码邮件发送失败，请稍后重试', 502);
+      }
+
+      res.json({ ok: true, sentTo: email, cooldownMs: RESEND_COOLDOWN_MS, maxAttempts: MAX_ATTEMPTS });
     }),
   );
 

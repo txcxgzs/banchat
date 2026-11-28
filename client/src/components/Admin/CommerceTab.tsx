@@ -148,6 +148,32 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
     }));
   };
 
+  const [importingAll, setImportingAll] = useState(false);
+
+  const handleImportAll = async () => {
+    if (!form.channelId || upstreamOptions.length === 0) return;
+    setImportingAll(true);
+    try {
+      const res = await api('/billing/admin/image-models/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          channelId: form.channelId,
+          models: upstreamOptions,
+          baseCredits: Number(form.baseCredits) || 20,
+          badge: form.badge || '通用',
+        }),
+      });
+      const skippedNote = res.skipped?.length ? `，跳过已存在 ${res.skipped.length} 个` : '';
+      notify(`已导入 ${res.imported} 个生图模型${skippedNote}`);
+      setModalOpen(false);
+      load();
+    } catch (err: any) {
+      notify(err.message, true);
+    } finally {
+      setImportingAll(false);
+    }
+  };
+
   const channelOptions = [
     { value: '', label: '自动匹配渠道池（按模型名路由）' },
     ...channels.map((c) => ({
@@ -305,25 +331,43 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                   正在从渠道拉取生图模型...
                 </div>
               ) : upstreamOptions.length > 0 ? (
-                <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
-                  {upstreamOptions.map((m) => {
-                    const picked = form.upstreamModel === m;
-                    return (
-                      <button
-                        type="button"
-                        key={m}
-                        onClick={() => handlePickUpstream(m)}
-                        className={cn(
-                          'rounded-lg border px-2 py-1 font-mono text-xs transition-colors',
-                          picked
-                            ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
-                            : 'border-border-light text-text-secondary hover:bg-surface-hover hover:text-text-primary',
-                        )}
-                      >
-                        {m}
-                      </button>
-                    );
-                  })}
+                <div className="space-y-2">
+                  <div className="flex max-h-28 flex-wrap gap-1.5 overflow-y-auto">
+                    {upstreamOptions.map((m) => {
+                      const picked = form.upstreamModel === m;
+                      return (
+                        <button
+                          type="button"
+                          key={m}
+                          onClick={() => handlePickUpstream(m)}
+                          className={cn(
+                            'rounded-lg border px-2 py-1 font-mono text-xs transition-colors',
+                            picked
+                              ? 'border-border-heavy bg-surface-primary text-text-primary font-medium shadow-xs'
+                              : 'border-border-light text-text-secondary hover:bg-surface-hover hover:text-text-primary',
+                          )}
+                        >
+                          {m}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-text-muted text-xs">
+                      点芯片上架单个，或一键导入全部（默认 {form.baseCredits || 20} 积分/张）
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      variant="outline"
+                      disabled={!form.channelId || importingAll}
+                      onClick={handleImportAll}
+                      className="shrink-0 gap-1"
+                    >
+                      {importingAll ? <Spinner className="size-3" /> : <Download className="size-3" />}
+                      一键导入全部
+                    </Button>
+                  </div>
                 </div>
               ) : (
                 <p className="text-text-muted text-xs">

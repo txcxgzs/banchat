@@ -1,8 +1,75 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const net = require('net');
+const dns = require('dns').promises;
 const { BillingError, holdCredits, settleHold, refundHold } = require('./ledger');
 const { sortChannelsByPriorityAndWeight } = require('./gatewayRoutes');
+
+// Reference images are fetched server-side from user-supplied URLs, so every
+// request must target a public host: http(s) only, and loopback / private /
+// link-local / reserved ranges (v4 and v6) are refused before any fetch.
+function isPrivateIp(ip) {
+  if (net.isIPv4(ip)) {
+    const parts = ip.split('.').map(Number);
+    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return true;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return true; // CGNAT
+    if (parts[0] === 169 && parts[1] === 254) return true; // link-local (incl. cloud metadata)
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return true;
+    if (parts[0] === 192 && parts[1] === 168) return true;
+    if (parts[0] === 192 && parts[1] === 0 && parts[2] === 2) return true; // TEST-NET-1
+    if (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) return true; // benchmark
+    if (parts[0] === 198 && parts[1] === 51 && parts[2] === 100) return true; // TEST-NET-2
+    if (parts[0] === 203 && parts[1] === 0 && parts[2] === 113) return true; // TEST-NET-3
+    if (parts[0] >= 224) return true; // multicast + reserved
+    return false;
+  }
+  const v6 = String(ip).toLowerCase().replace(/^\[|\]$/g, '');
+  if (v6 === '::' || v6 === '::1') return true;
+  if (/^f[cd]/.test(v6)) return true; // fc00::/7 unique local
+  if (/^fe[89ab]/.test(v6)) return true; // fe80::/10 link-local
+  if (v6.startsWith('::ffff:')) return isPrivateIp(v6.slice(7)); // v4-mapped
+  return false;
+}
+
+async function assertPublicHttpUrl(rawUrl) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawUrl || ''));
+  } catch {
+    throw new Error('参考图 URL 无效');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('参考图 URL 仅支持 http/https');
+  }
+  const hostname = parsed.hostname.toLowerCase().replace(/\.$/, '');
+  if (
+    !hostname ||
+    hostname === 'localhost' ||
+    hostname.endsWith('.localhost') ||
+    hostname.endsWith('.local') ||
+    hostname.endsWith('.internal')
+  ) {
+    throw new Error('参考图 URL 不允许指向内网地址');
+  }
+  if (net.isIP(hostname)) {
+    if (isPrivateIp(hostname)) {
+      throw new Error('参考图 URL 不允许指向内网地址');
+    }
+    return;
+  }
+  let addresses;
+  try {
+    addresses = await dns.lookup(hostname, { all: true, verbatim: true });
+  } catch {
+    throw new Error('参考图地址无法解析，请检查链接');
+  }
+  for (const { address } of addresses) {
+    if (isPrivateIp(address)) {
+      throw new Error('参考图 URL 不允许指向内网地址');
+    }
+  }
+}
 
 const IMAGE_MODELS = [
   {
@@ -177,6 +244,7 @@ async function resolveReferenceBlob(referenceImage, fetchImpl = fetch) {
     return { blob: new Blob([buf], { type: mime }), filename: `ref.${ext}` };
   }
   if (/^https?:\/\//i.test(raw)) {
+    await assertPublicHttpUrl(raw);
     const resp = await fetchImpl(raw);
     if (!resp.ok) {
       throw new Error(`参考图下载失败 (${resp.status})`);
@@ -727,6 +795,8 @@ module.exports = {
   IMAGE_MODELS,
   SIZE_MULTIPLIER,
   QUALITY_MULTIPLIER,
+  isPrivateIp,
+  assertPublicHttpUrl,
   normalizeExtraParams,
   parseSizeToDimensions,
   isVeniceDialect,

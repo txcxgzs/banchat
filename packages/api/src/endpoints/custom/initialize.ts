@@ -1,4 +1,6 @@
 import { Providers } from '@librechat/agents';
+import mongoose from 'mongoose';
+import { logger } from '@librechat/data-schemas';
 import {
   ErrorTypes,
   envVarRegex,
@@ -93,6 +95,46 @@ function toBillingTokenConfig(
     result[model] = mapped as EndpointTokenConfig[string];
   }
   return result;
+}
+
+/** TTL cache for the Banchat storefront pricing table, so a chat turn doesn't
+ *  hit Mongo per request and admin edits propagate within a minute. */
+const BILLING_RATES_TTL_MS = 60_000;
+let billingRatesCache: { at: number; rates: EndpointTokenConfig } | null = null;
+
+/**
+ * Loads the admin pricing rules (`billing_model_pricing`, maintained by the
+ * billing service and rendered by the wallet price list) as a per-model
+ * `endpointTokenConfig`. Multipliers there are credits per token — the exact
+ * unit `getMultiplier` consumes — so no conversion happens. Returns `{}` when
+ * the collection is missing or empty (e.g. non-Banchat deployments), leaving
+ * the standard default-rate path untouched.
+ */
+async function getBillingModelRates(): Promise<EndpointTokenConfig> {
+  if (billingRatesCache && Date.now() - billingRatesCache.at < BILLING_RATES_TTL_MS) {
+    return billingRatesCache.rates;
+  }
+  try {
+    const conn = mongoose.connection;
+    if (!conn?.db) {
+      throw new Error('mongo connection unavailable');
+    }
+    const docs = await conn.db.collection('billing_model_pricing').find({}).toArray();
+    const rates: EndpointTokenConfig = {};
+    for (const doc of docs) {
+      if (!doc?.model) continue;
+      const prompt = Number(doc.inputMultiplier);
+      const completion = Number(doc.outputMultiplier);
+      if (!Number.isFinite(prompt) || !Number.isFinite(completion)) continue;
+      rates[doc.model] = { prompt, completion } as EndpointTokenConfig[string];
+    }
+    billingRatesCache = { at: Date.now(), rates };
+    return rates;
+  } catch (err) {
+    logger.warn('[custom/initialize] failed to load storefront pricing, keeping previous', err?.message);
+    billingRatesCache = { at: Date.now(), rates: billingRatesCache?.rates ?? {} };
+    return billingRatesCache.rates;
+  }
 }
 
 /**
@@ -297,6 +339,17 @@ export async function initializeCustom(
       FetchTokenConfig[endpoint.toLowerCase() as keyof typeof FetchTokenConfig] &&
       (await cache.get(tokenKey));
     endpointTokenConfig = (cachedConfig as EndpointTokenConfig) || undefined;
+    /** Banchat storefront pricing: when neither a static override nor a fetched
+     *  config exists, bill custom endpoints against the admin's pricing table
+     *  (`billing_model_pricing`, the same rules the wallet price list shows)
+     *  instead of falling back to `defaultRate`. Multipliers are credits per
+     *  token — identical semantics on both sides. */
+    if (!endpointTokenConfig) {
+      const billingRates = await getBillingModelRates();
+      if (Object.keys(billingRates).length > 0) {
+        endpointTokenConfig = billingRates;
+      }
+    }
   }
 
   if (

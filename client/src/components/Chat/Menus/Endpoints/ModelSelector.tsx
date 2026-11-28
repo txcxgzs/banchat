@@ -146,7 +146,7 @@ function ModelSelectorContent() {
             {/* Render custom groups (specs with group field not matching any endpoint) */}
             {renderCustomGroups(modelSpecs || [], mappedEndpoints ?? [])}
             {/* Storefront upsell: membership unlocks the premium catalog */}
-            <div className="border-border-light bg-surface-secondary/70 sticky bottom-0 mt-1 flex items-center justify-between gap-2 border-t px-3 py-2 backdrop-blur-sm">
+            <div className="border-border-light mt-1 flex items-center justify-between gap-2 border-t px-3 py-2">
               <span className="text-text-secondary inline-flex items-center gap-1.5 text-xs">
                 <Lock className="size-3" />
                 部分无审查模型需会员解锁
@@ -154,7 +154,7 @@ function ModelSelectorContent() {
               <button
                 type="button"
                 onClick={() => navigate('/wallet')}
-                className="bg-surface-inverted text-text-inverted hover:bg-surface-active-alt rounded-full px-3 py-1 text-xs font-semibold shadow-sm transition-colors"
+                className="border-border-medium text-text-primary hover:bg-surface-hover rounded-full border px-2.5 py-1 text-xs font-medium transition-colors"
               >
                 升级会员 →
               </button>

@@ -12,6 +12,7 @@ class MongoStore {
     this.users = db.collection('users');
     this.balances = db.collection('balances');
     this.transactions = db.collection('transactions');
+    this.emailVerifications = db.collection('email_verifications');
     this.holds = db.collection('billing_holds');
     this.ledger = db.collection('billing_ledger');
     this.codes = db.collection('billing_redeem_codes');
@@ -794,6 +795,49 @@ class MongoStore {
 
   async deleteChannel(id) {
     return this.channels.findOneAndDelete({ id });
+  }
+
+  // --- Registration email verification codes ---
+  async findLastEmailCode(email) {
+    return this.emailVerifications
+      .find({ email })
+      .sort({ createdAt: -1 })
+      .limit(1)
+      .toArray()
+      .then((docs) => docs[0] || null);
+  }
+
+  async createEmailCode(doc) {
+    await this.emailVerifications.insertOne(doc);
+    return doc;
+  }
+
+  /** Single-consume: the first request that matches an unconsumed, unexpired,
+   *  under-attempt-limit code wins; everyone else loses the code. */
+  async consumeEmailCode({ email, codeHash, maxAttempts }) {
+    const now = new Date();
+    return this.emailVerifications.findOneAndUpdate(
+      {
+        email,
+        codeHash,
+        consumedAt: null,
+        expiresAt: { $gt: now },
+        attempts: { $lt: maxAttempts },
+      },
+      { $set: { consumedAt: now } },
+      { returnDocument: 'after' },
+    );
+  }
+
+  async bumpEmailCodeAttempts(email, codeHash) {
+    return this.emailVerifications.updateOne(
+      { email, codeHash, consumedAt: null, expiresAt: { $gt: new Date() } },
+      { $inc: { attempts: 1 } },
+    );
+  }
+
+  async deleteEmailCodesFor(email) {
+    return this.emailVerifications.deleteMany({ email });
   }
 
   // --- User Groups ---
