@@ -406,6 +406,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
               高级设置：独立上游 / 协议 / 扩展参数（一般无需修改，路由自动走所选渠道）
             </button>
             {advancedOpen && (
+            <>
             <div>
               <label className="text-text-secondary mb-1 block">独立上游 URL（留空自动匹配渠道池）</label>
               <Input
@@ -456,6 +457,7 @@ export function ImageModelsTab({ api, notify }: AdminTabProps) {
                 Venice 原生协议默认 safe_mode=false、hide_watermark=true；此处填写可逐模型覆盖。
               </p>
             </div>
+            </>
             )}
             <OGDialogFooter className="pt-2">
               <Button type="button" variant="outline" size="sm" onClick={() => setModalOpen(false)}>
