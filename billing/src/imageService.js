@@ -346,7 +346,7 @@ async function startImageGeneration(
   const cleanPrompt = validatePromptSafety(prompt, settings.blockedTerms);
   const cleanNegative = String(negativePrompt || '').trim().slice(0, 1000);
   const [activeModels, activeChannels, userGroup, activeCount, storageUsage] = await Promise.all([
-    typeof store.listImageModels === 'function' ? store.listImageModels({ activeOnly: true }) : IMAGE_MODELS,
+    typeof store.listImageModels === 'function' ? store.listImageModels({ activeOnly: true }) : [],
     typeof store.listChannels === 'function' ? store.listChannels({ activeOnly: true }) : [],
     typeof store.getUserGroup === 'function'
       ? store.getUserGroup(userId)
@@ -362,7 +362,10 @@ async function startImageGeneration(
   }
   const quotaBytes = Math.max(0, Number(userGroup?.storageQuotaMb ?? 50)) * 1024 * 1024;
   const saveToDisk = storagePreference !== 'local' && Number(storageUsage?.usedBytes || 0) < quotaBytes;
-  const models = activeModels.length ? activeModels : IMAGE_MODELS;
+  const models = activeModels;
+  if (!models.length) {
+    throw new BillingError('NO_IMAGE_MODEL', '管理员尚未配置生图模型，请联系管理员', 400);
+  }
   const { model, totalCredits, count } = calculateImageCost({
     modelId,
     size,

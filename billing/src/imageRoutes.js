@@ -29,7 +29,7 @@ function registerImageRoutes(app, { store, requireUser, asyncHandler }) {
       const dbModels = typeof store.listImageModels === 'function'
         ? await store.listImageModels({ activeOnly: true })
         : [];
-      const source = dbModels.length ? dbModels : IMAGE_MODELS;
+      const source = dbModels;
       res.json({
         models: source.map((m) => ({
           id: m.id,
@@ -50,7 +50,7 @@ function registerImageRoutes(app, { store, requireUser, asyncHandler }) {
         userId: req.userId,
         prompt: req.body?.prompt,
         negativePrompt: req.body?.negativePrompt || '',
-        modelId: req.body?.modelId || 'flux-schnell',
+        modelId: req.body?.modelId || '',
         size: req.body?.size || '1024x1024',
         quality: req.body?.quality || 'standard',
         n: req.body?.n ?? 1,

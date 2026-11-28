@@ -3,7 +3,7 @@ const express = require('express');
 const jwt = require('jsonwebtoken');
 const { MongoClient } = require('mongodb');
 const { MongoStore } = require('./mongoStore');
-const { IMAGE_MODELS, recoverStaleImageTasks, cleanupExpiredStagingFiles } = require('./imageService');
+const { recoverStaleImageTasks, cleanupExpiredStagingFiles } = require('./imageService');
 const { buildEpaySubmitUrl, verifyEpaySign } = require('./epay');
 const { registerImageRoutes } = require('./imageRoutes');
 const { registerAdminRoutes } = require('./adminRoutes');
@@ -128,7 +128,6 @@ async function main() {
   const store = new MongoStore(db);
   await store.ensureIndexes();
   await Promise.all([
-    store.seedImageModels(IMAGE_MODELS),
     store.seedPlans(DEFAULT_PLANS),
     store.seedGroups(DEFAULT_GROUPS),
   ]);

@@ -145,7 +145,7 @@ export default function ImageStudioPage() {
     quotaMb: 50,
   });
 
-  const [modelId, setModelId] = useState('flux-schnell');
+  const [modelId, setModelId] = useState('');
   const [size, setSize] = useState('1024x1024');
   const [quality, setQuality] = useState<'standard' | 'hd'>('standard');
   const [count, setCount] = useState(1);
@@ -551,6 +551,11 @@ export default function ImageStudioPage() {
                 <span className="text-text-muted text-[11px]">{models.length} 个可用</span>
               </div>
               <div className="grid grid-cols-2 gap-2">
+                {models.length === 0 && (
+                  <div className="text-text-secondary border-border-light bg-surface-secondary col-span-2 rounded-lg border border-dashed p-4 text-center text-xs">
+                    管理员尚未配置生图模型
+                  </div>
+                )}
                 {models.map((m) => {
                   const active = modelId === m.id;
                   const unitPreview = Math.max(1, Math.ceil(m.baseCredits * discount));

@@ -71,7 +71,7 @@ export function ImageStudioModal({
 
   const [models, setModels] = useState<ImageModel[]>([]);
   const [templates, setTemplates] = useState(TEMPLATES);
-  const [modelId, setModelId] = useState('flux-schnell');
+  const [modelId, setModelId] = useState('');
   const [size, setSize] = useState('1024x1024');
   const [quality, setQuality] = useState<'standard' | 'hd'>('standard');
   const [count, setCount] = useState(1);
@@ -105,7 +105,11 @@ export function ImageStudioModal({
       ]);
       if (mRes.ok) {
         const data = await mRes.json();
-        setModels(data.models ?? []);
+        const list: ImageModel[] = data.models ?? [];
+        setModels(list);
+        if (list.length > 0 && !list.some((m) => m.id === modelId)) {
+          setModelId(list[0].id);
+        }
       }
       if (gRes.ok) {
         const data = await gRes.json();
@@ -303,6 +307,11 @@ export function ImageStudioModal({
             <div>
               <label className="text-text-secondary mb-1.5 block text-xs font-medium">选择模型</label>
               <div className="grid grid-cols-2 gap-2">
+                {models.length === 0 && (
+                  <div className="text-text-secondary border-border-light bg-surface-secondary col-span-2 rounded-lg border border-dashed p-4 text-center text-xs">
+                    管理员尚未配置生图模型
+                  </div>
+                )}
                 {models.map((m) => {
                   const active = modelId === m.id;
                   return (
